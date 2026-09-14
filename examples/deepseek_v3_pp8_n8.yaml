@@ -1,0 +1,120 @@
+# 输入配置协议版本；当前求解器要求使用 v1。
+schema_version: chunkpipe-boundary-input/v1
+
+# 模型配置相关字段。
+model:
+  # 外部模型配置加载器；使用轻量 LoongForge YAML 适配器。
+  loader: loongforge
+  # DeepSeek-V3 的 LoongForge 模型 YAML 路径；相对本输入文件所在目录。
+  config_path: ../../code/chunkpipe_nonuniform/LoongForge/configs/models/deepseek3/deepseek_v3.yaml
+  # 对外部模型配置进行身份校验，防止误读其他模型。
+  expected:
+    # 期望的模型族，对应外部配置中的 model_type。
+    family: deepseek
+    # 期望的 decoder 层数。
+    num_decoder_layers: 61
+    # 期望的隐藏层维度。
+    hidden_size: 7168
+  # 训练启动前已知的静态覆盖项，不是 GPU 实测参数。
+  runtime_overrides:
+    # MoE router 为每个 token 选择的专家数量。
+    moe_router_topk: 8
+    # 词表 padding 配置。
+    padded_vocab:
+      make_vocab_size_divisible_by: 128
+    # 词表输出投影使用的 tensor parallel 度数。
+    tensor_parallel_for_vocab: 8
+
+# 模型家族与注意力结构正交声明：DeepSeek-V3 使用 MLA 投影、Dense Attention Core，无 Indexer。
+architecture:
+  attention:
+    projection: mla
+    core: dense
+    indexer: none
+
+# 训练任务配置。
+training:
+  phase: pretrain
+  sequence_length: 1048576
+  micro_batch_size: 1
+  precision: bf16
+  activation_recomputation: false
+
+# 分布式并行配置。
+parallel:
+  tensor_parallel: 8
+  pipeline_parallel: 8
+  virtual_pipeline_parallel: 2
+  expert_parallel: 8
+  expert_tensor_parallel: 1
+  context_parallel: 1
+  data_parallel: 1
+  sequence_parallel: true
+  pipeline_partition:
+    mode: explicit
+    # 8 个 stage 的 decoder 层数依次为 8、7、8、8、8、8、8、6。
+    decoder_layer_boundaries: [0, 8, 15, 23, 31, 39, 47, 55, 61]
+    module_placement:
+      embedding_stage: 0
+      output_logits_stage: 7
+      mtp_stage: 7
+
+# 注意力执行语义；这里只记录静态建模口径，不启动实际训练 kernel。
+execution_semantics:
+  attention:
+    backend: analytic
+    kv_cache_mode: latent
+
+# workload 代价模型和目标配置。
+workload_model:
+  objective_unit: flops
+  objective: chunk_minimax
+  accounting:
+    # 从模型静态结构、层配置和并行配置自动构造 stage 系数。
+    coefficient_source: static_graph
+    per_chunk_fixed_cost:
+      mode: zero
+    # 本例只计入 decoder block，不计 output logits 和 MTP 附加模块。
+    include_output_logits: true
+    include_mtp: true
+    activation_recomputation: false
+  moe_routing:
+    systematic_skew:
+      mode: uniform
+    sampling_fluctuation:
+      mode: disabled
+  # 只有 objective_unit 改为 equivalent_flops 时才使用这些训练前先验。
+  analytic_efficiency_priors:
+    gemm: 1.0
+    indexer: 1.0
+    sparse_attention: 1.0
+
+# Chunk 边界和 Chunk 长度约束。
+chunking:
+  chunk_count:
+    mode: fixed
+    value: 8
+  constraints:
+    alignment: 128
+    min_chunk_tokens:
+      mode: derive_grouped_gemm
+      tile_size: 128
+      fallback: 4096
+    max_chunk_tokens:
+      mode: disabled
+
+# 求解器配置。
+solver:
+  algorithm: auto
+  integer:
+    relative_load_tolerance: 1.0e-13
+    absolute_load_tolerance: 1.0
+    max_iterations: 200
+  fallback:
+    max_grid_states: 200000
+
+# 输出产物路径。
+artifacts:
+  output_path: ../outputs/deepseek_v3_pp8_n8_boundaries.yaml
+  coefficient_snapshot_path: ../outputs/deepseek_v3_pp8_n8_coefficients.yaml
+  include_solver_certificate: true

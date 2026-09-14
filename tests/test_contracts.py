@@ -12,23 +12,45 @@ from chunkpipe_solver.serialization import problem_snapshot, solution_document
 
 
 ROOT = Path(__file__).resolve().parents[1]
-EXAMPLE = ROOT / "examples/glm5_2_pp4_n8.yaml"
+EXAMPLE = ROOT / "examples/glm5_2_pp8_n8.yaml"
 
 
 class ContractTest(unittest.TestCase):
     def test_invalid_indexshare_stage_start_is_rejected(self) -> None:
         loaded = load_config(EXAMPLE)
         raw = copy.deepcopy(loaded.raw)
-        raw["parallel"]["pipeline_partition"]["decoder_layer_boundaries"] = [0, 19, 38, 58, 78]
+        raw["parallel"]["pipeline_partition"]["decoder_layer_boundaries"] = [
+            0, 11, 18, 26, 34, 46, 58, 70, 78
+        ]
         with self.assertRaisesRegex(ConfigError, "IndexShare"):
             build_static_problem(InputConfig(loaded.path, raw))
 
     def test_override_stage_count_must_match_pipeline_parallel(self) -> None:
-        loaded = load_config(ROOT / "examples/glm5_2_document_example.yaml")
-        raw = copy.deepcopy(loaded.raw)
+        raw = {
+            "training": {"phase": "pretrain", "sequence_length": 1024},
+            "parallel": {"pipeline_parallel": 2},
+            "workload_model": {
+                "accounting": {
+                    "coefficient_source": "predeclared",
+                    "coefficient_overrides": {},
+                },
+                "coefficient_overrides": {"stages": [
+                    {"name": "stage_0", "linear": 1000, "pair": 1},
+                    {"name": "stage_1", "linear": 1000, "pair": 1},
+                ]},
+            },
+            "chunking": {
+                "chunk_count": {"mode": "fixed", "value": 2},
+                "constraints": {
+                    "alignment": 1,
+                    "min_chunk_tokens": {"mode": "explicit", "value": 1},
+                    "max_chunk_tokens": {"mode": "disabled"},
+                },
+            },
+        }
         raw["workload_model"]["coefficient_overrides"]["stages"].pop()
         with self.assertRaisesRegex(ConfigError, "stage count"):
-            build_static_problem(InputConfig(loaded.path, raw))
+            build_static_problem(InputConfig(ROOT / "in_memory.yaml", raw))
 
     def test_infeasible_alignment_is_rejected(self) -> None:
         constraints = ChunkConstraints(

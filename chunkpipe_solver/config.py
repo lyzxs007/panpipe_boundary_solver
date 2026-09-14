@@ -43,8 +43,29 @@ def load_config(path: str | Path) -> InputConfig:
     version = require(raw, "schema_version", "root")
     if version != SUPPORTED_SCHEMA:
         raise ConfigError(f"unsupported schema_version {version!r}; expected {SUPPORTED_SCHEMA!r}")
-    for name in ("model", "training", "parallel", "workload_model", "chunking", "solver", "artifacts"):
+    for name in ("training", "parallel", "workload_model", "chunking", "solver", "artifacts"):
         value = require(raw, name, "root")
         if not isinstance(value, dict):
             raise ConfigError(f"{name} must be a mapping")
+
+    workload = raw["workload_model"]
+    accounting = workload.get("accounting", {})
+    if not isinstance(accounting, dict):
+        raise ConfigError("workload_model.accounting must be a mapping")
+    source_name = accounting.get("coefficient_source", "static_graph")
+    if source_name not in {"static_graph", "predeclared", "predeclared_override"}:
+        raise ConfigError(f"unsupported coefficient source: {source_name!r}")
+    if source_name == "static_graph":
+        model = require(raw, "model", "root")
+        if not isinstance(model, dict):
+            raise ConfigError("model must be a mapping")
+    elif "model" in raw and not isinstance(raw["model"], dict):
+        raise ConfigError("model must be a mapping when provided")
+
+    architecture = raw.get("architecture", {})
+    if not isinstance(architecture, dict):
+        raise ConfigError("architecture must be a mapping")
+    attention = architecture.get("attention", {})
+    if not isinstance(attention, dict):
+        raise ConfigError("architecture.attention must be a mapping")
     return InputConfig(path=source, raw=raw)

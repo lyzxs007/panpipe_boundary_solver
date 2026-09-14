@@ -5,17 +5,20 @@ from dataclasses import dataclass
 from typing import Any
 
 from .errors import ConfigError
+from .providers.attention import resolve_attention_terms
 
 
 @dataclass(frozen=True)
 class LayerCoefficients:
+    dense_linear: float
     dense_owner_linear: float
     moe_owner_linear: float
     moe_skip_linear: float
     owner_pair: float
-    sparse_pair: float
+    core_pair: float
     moe_routing_delta: float
     terms: dict[str, float]
+    attention_capabilities: dict[str, str]
 
 
 def build_layer_coefficients(
@@ -23,75 +26,66 @@ def build_layer_coefficients(
     parallel: dict[str, Any],
     execution: dict[str, Any],
     workload: dict[str, Any],
+    architecture: dict[str, Any] | None = None,
 ) -> LayerCoefficients:
-    h = _positive(model, "hidden_size")
-    heads = _positive(model, "num_attention_heads")
-    experts = _positive(model, "num_experts")
+    """Build one set of per-layer coefficients from composable capabilities."""
+    hidden = _positive(model, "hidden_size")
+    experts = _nonnegative(model, "num_experts", 0)
     dense_ffn = _positive(model, "ffn_hidden_size")
-    moe_ffn = _positive(model, "moe_ffn_hidden_size")
-    shared_ffn = _positive(model, "moe_shared_expert_intermediate_size")
-    q_rank = _positive(model, "q_lora_rank")
-    kv_rank = _positive(model, "kv_lora_rank")
-    qk_dim = _positive(model, "qk_head_dim")
-    rope_dim = _positive(model, "qk_pos_emb_head_dim")
-    value_dim = _positive(model, "v_head_dim")
-    index_heads = _positive(model, "dsa_indexer_n_heads")
-    index_dim = _positive(model, "dsa_indexer_head_dim")
-    topk = _positive(model, "dsa_indexer_topk")
-    router_topk = _positive(model, "moe_router_topk")
-    alignment = int(execution.get("dsa", {}).get("topk_alignment", 128))
-    effective_topk = math.ceil(topk / alignment) * alignment
-
-    mla_forward = 2 * (
-        h * q_rank
-        + q_rank * heads * (qk_dim + rope_dim)
-        + h * (kv_rank + rope_dim)
-        + heads * qk_dim * kv_rank
-        + heads * value_dim * kv_rank
-        + heads * value_dim * h
+    moe_ffn = _nonnegative(model, "moe_ffn_hidden_size", 0)
+    shared_ffn = _nonnegative(model, "moe_shared_expert_intermediate_size", 0)
+    router_topk = _nonnegative(model, "moe_router_topk", 0)
+    attention, capabilities = resolve_attention_terms(
+        model, parallel, execution, workload, architecture
     )
-    mla = 3 * mla_forward
-    index_projection = 2 * (
-        2 * q_rank * index_heads * index_dim
-        + 2 * h * index_dim
-        + 2 * h * index_heads
-    )
-    index_backward = 4 * topk * index_heads * index_dim
-    owner_pair = 2 * index_heads * index_dim
-    sparse_pair = 3.5 * 2 * max(heads, 128) * (kv_rank + rope_dim + kv_rank)
-    sparse_linear = sparse_pair * effective_topk
-    dense_mlp = 3 * 6 * h * dense_ffn
-    router = 3 * 2 * h * experts
-    routed = 3 * 6 * h * moe_ffn * router_topk
-    shared = 3 * 6 * h * shared_ffn
-    moe_mlp = router + routed + shared
 
     efficiencies = workload.get("analytic_efficiency_priors", {})
     if workload.get("objective_unit", "flops") == "flops":
-        rho_index = rho_sparse = rho_gemm = 1.0
+        rho_index = rho_core = rho_gemm = 1.0
     else:
         rho_gemm = _efficiency(efficiencies, "gemm", 1.0)
         rho_index = _efficiency(efficiencies, "indexer", 1.0)
-        rho_sparse = _efficiency(efficiencies, "sparse_attention", 1.0)
-    base = mla / rho_gemm + sparse_linear / rho_sparse
-    owner_extra = index_projection / rho_gemm + index_backward / rho_index
-    delta = _routing_delta(model, parallel, workload, h, moe_ffn, router_topk) / rho_gemm
+        rho_core = _efficiency(efficiencies, "sparse_attention", 1.0)
+
+    projection = attention.projection_linear / rho_gemm
+    core_linear = attention.sparse_linear / rho_core
+    core_pair = attention.core_pair / rho_core
+    base = projection + core_linear
+    owner_extra = (
+        attention.index_projection / rho_gemm
+        + attention.index_backward / rho_index
+    )
+    owner_pair = attention.owner_pair / rho_index
+
+    dense_mlp = 3 * 6 * hidden * dense_ffn
+    router = 3 * 2 * hidden * experts
+    routed = 3 * 6 * hidden * moe_ffn * router_topk
+    shared = 3 * 6 * hidden * shared_ffn
+    moe_mlp = router + routed + shared
+    delta = _routing_delta(model, parallel, workload, hidden, moe_ffn, router_topk) / rho_gemm
+
+    terms = {
+        key: float(value)
+        for key, value in (attention.metadata or {}).items()
+        if isinstance(value, (int, float))
+    }
+    terms.update({
+        "dense_mlp": dense_mlp / rho_gemm,
+        "moe_mlp": moe_mlp / rho_gemm,
+    })
+    if "effective_topk" not in terms:
+        terms["effective_topk"] = 0.0
+
     return LayerCoefficients(
+        dense_linear=base + dense_mlp / rho_gemm,
         dense_owner_linear=base + dense_mlp / rho_gemm + owner_extra,
         moe_owner_linear=base + moe_mlp / rho_gemm + owner_extra,
         moe_skip_linear=base + moe_mlp / rho_gemm,
-        owner_pair=owner_pair / rho_index,
-        sparse_pair=sparse_pair / rho_sparse,
+        owner_pair=owner_pair,
+        core_pair=core_pair,
         moe_routing_delta=delta,
-        terms={
-            "mla": mla / rho_gemm,
-            "indexer_projection": index_projection / rho_gemm,
-            "indexer_backward": index_backward / rho_index,
-            "sparse_attention": sparse_linear / rho_sparse,
-            "dense_mlp": dense_mlp / rho_gemm,
-            "moe_mlp": moe_mlp / rho_gemm,
-            "effective_topk": float(effective_topk),
-        },
+        terms=terms,
+        attention_capabilities=capabilities,
     )
 
 
@@ -125,6 +119,13 @@ def _positive(mapping: dict[str, Any], key: str) -> int:
     value = mapping.get(key)
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
         raise ConfigError(f"model parameter {key} must be a positive integer")
+    return value
+
+
+def _nonnegative(mapping: dict[str, Any], key: str, default: int) -> int:
+    value = mapping.get(key, default)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ConfigError(f"model parameter {key} must be a nonnegative integer")
     return value
 
 

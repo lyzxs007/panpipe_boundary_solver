@@ -16,8 +16,9 @@
 输入 YAML
   │
   ├─ config.py：语法与顶层契约
-  ├─ adapters/loongforge.py：读取模型 YAML、应用静态 override
-  ├─ coefficients.py：解析图结构并生成解析系数
+  ├─ adapters/：可注册的框架配置适配器（LoongForge 只是一个实现）
+  ├─ providers/attention.py：按投影、核心、Indexer 三个正交维度组合能力
+  ├─ coefficients.py：根据能力 provider 和模型配置生成解析系数
   └─ builder.py：组装 stage、约束和 WorkloadProblem
          │
          ├─ registry.py：选择或创建求解器
@@ -48,9 +49,10 @@ minimize max_{chunk i, stage p} T_p(b_i, b_{i+1})
 ## 目录职责
 
 - `chunkpipe_solver/config.py`：加载 `chunkpipe-boundary-input/v1`，检查必需顶层字段。
-- `chunkpipe_solver/adapters/`：把外部训练框架配置转换为建模所需字段。目前提供轻量 LoongForge YAML 适配器。
-- `chunkpipe_solver/coefficients.py`：计算 MLA、DSA Indexer、稀疏核心注意力、Dense FFN、MoE 和路由波动项。
-- `chunkpipe_solver/builder.py`：处理 PP 分层、IndexShare 归属、模块放置和 chunk 约束。
+- `chunkpipe_solver/adapters/`：把外部训练框架配置转换为建模所需的规范字段。目前提供 LoongForge YAML 适配器和直接声明参数的 inline 适配器，也支持通过 registry 注册其他框架。
+- `chunkpipe_solver/providers/attention.py`：按注意力投影、注意力核心和 Indexer 能力组合公式；模型家族不绑定这些结构。
+- `chunkpipe_solver/coefficients.py`：将 attention provider、Dense FFN、MoE 和路由波动项组合成可审计的 stage 系数；当前 FFN/MoE 公式仍集中在此处。
+- `chunkpipe_solver/builder.py`：处理 PP 分层、可选 IndexShare 归属、模块放置和 chunk 约束。
 - `chunkpipe_solver/domain.py`：框架无关的 stage、约束、问题和结果对象。
 - `chunkpipe_solver/solvers/`：闭式、连续阈值、整数格点阈值和 DP 求解器。
 - `chunkpipe_solver/registry.py`：求解器注册与 `auto` 选择策略。
@@ -66,13 +68,13 @@ minimize max_{chunk i, stage p} T_p(b_i, b_{i+1})
 python3 -m venv .venv
 . .venv/bin/activate
 python -m pip install .
-chunkpipe-boundary examples/glm5_2_pp4_n8.yaml
+chunkpipe-boundary examples/glm5_2_pp8_n8.yaml
 ```
 
 也可从源码直接运行：
 
 ```bash
-PYTHONPATH=. python3 -m chunkpipe_solver examples/glm5_2_pp4_n8.yaml
+PYTHONPATH=. python3 -m chunkpipe_solver examples/glm5_2_pp8_n8.yaml
 ```
 
 运行后 CLI 打印所选求解器、目标值和边界；详细结果写入 `artifacts.output_path`，规范化系数写入可选的 `coefficient_snapshot_path`。
@@ -84,7 +86,8 @@ PYTHONPATH=. python3 -m chunkpipe_solver examples/glm5_2_pp4_n8.yaml
 | 字段 | 作用 |
 |---|---|
 | `schema_version` | 当前必须为 `chunkpipe-boundary-input/v1` |
-| `model` | 模型加载器、模型 YAML、预期身份和静态覆盖值 |
+| `model` | 可选的模型身份；使用 `static_graph` 时还需要加载器、模型 YAML、预期身份和静态覆盖值 |
+| `architecture` | 可选的注意力能力组合：`projection`、`core`、`indexer` |
 | `training` | pretrain、序列长度、精度等训练前配置 |
 | `parallel` | TP/PP/EP/ETP/CP/DP 及 PP decoder 边界 |
 | `execution_semantics` | DSA 后端、Indexer 与 top-k padding 语义 |
@@ -93,7 +96,7 @@ PYTHONPATH=. python3 -m chunkpipe_solver examples/glm5_2_pp4_n8.yaml
 | `solver` | 算法、数值容差、迭代与 DP 预算 |
 | `artifacts` | 输出边界与系数快照路径 |
 
-相对路径均以输入 YAML 所在目录为基准。完整静态示例见 `examples/glm5_2_pp4_n8.yaml`。
+相对路径均以输入 YAML 所在目录为基准。LoongForge 静态示例见 `examples/glm5_2_pp8_n8.yaml` 和 `examples/deepseek_v3_pp8_n8.yaml`。
 
 ### 静态解析系数
 
@@ -103,7 +106,125 @@ MoE 系统偏斜当前只支持 `uniform`。采样波动可禁用，或使用配
 
 ### 预声明 stage 系数
 
-`coefficient_source: predeclared_override` 直接读取每个 stage 的 `fixed/linear/pair/routing`。该路径不会先计算静态 layer 系数，适合复现实验、文档反推或接入其他解析模型。stage 数必须与 PP 一致。示例见 `examples/glm5_2_document_example.yaml`。
+`coefficient_source: predeclared`（兼容旧名称 `predeclared_override`）直接读取每个 stage 的 `fixed/linear/pair/routing`。该路径不要求模型加载器、模型 YAML 或 LoongForge 字段，适合复现实验、文档反推或接入其他解析模型；stage 数必须与 PP 一致。
+
+### 模型与注意力结构
+
+模型家族只描述身份或配置来源，不决定注意力公式。静态建模使用以下正交能力维度：
+
+```yaml
+architecture:
+  attention:
+    projection: mla       # mha / gqa / mla，或注册的新投影结构
+    core: dense            # dense / sparse_topk，或注册的新核心结构
+    indexer: none         # none / dsa_indexer，或注册的新 Indexer
+```
+
+因此同一个模型家族可以组合不同注意力结构；没有专用框架适配器时，仍可使用预声明 stage 系数。静态系数路径会将解析出的 capability 写入系数快照，便于审计。
+
+扩展时在启动阶段调用 `register_attention_projection(name, provider)`、`register_attention_core(name, provider)` 或 `register_attention_indexer(name, provider)`。provider 接收标准化 `AttentionContext` 并返回 `AttentionTerms`；求解器、验证器和序列化层无需修改。框架适配器则通过 `register_model_adapter(name, factory)` 注册，两类 registry 的职责彼此独立。
+
+## 扩展新结构
+
+增加一种模型或 attention 结构时，先区分“配置解析”与“代价建模”两个问题。前者回答“如何读懂配置”，后者回答“读懂以后如何放入区间代价函数”。两者不应通过模型家族名称绑定在一起。
+
+### 1. 解析模型配置
+
+模型适配器只负责读取外部配置、应用训练前静态覆盖，并输出系数构造器使用的规范字段，例如 `hidden_size`、`num_attention_heads`、`q_lora_rank`、`qk_head_dim` 等。它不负责求解 Chunk 边界，也不应读取 GPU 吞吐。
+
+- 如果新模型仍使用已有规范字段，只需要在 `architecture.attention` 中声明投影、核心和 Indexer，通常不需要新增模型家族代码。
+- 如果新模型来自新的配置格式或训练框架，实现一个适配器的 `load_model`、`validate_partition` 和 `indexer_owner` 接口，然后注册：
+
+```python
+from chunkpipe_solver.adapters import register_model_adapter
+
+register_model_adapter("my_framework", MyFrameworkAdapter)
+```
+
+- 适配器应将框架字段归一化为 provider 所需字段；例如不同框架的 `num_hidden_layers`、`n_layer` 最终统一为 `num_layers`。
+- 如果没有适配器，或者只想复现实验，可以使用 `predeclared`，直接提供每个 PP stage 的系数；这条路径不需要模型文件。
+
+### 2. 解析 attention 结构
+
+attention 结构按三个独立能力注册，不按 `deepseek_mla`、`glm_dsa` 这类模型家族名称注册：
+
+```python
+from chunkpipe_solver.providers import (
+    AttentionTerms,
+    register_attention_core,
+)
+
+
+def my_core(ctx):
+    # 只使用训练前已知的模型和执行语义参数。
+    pair = 2.0 * ctx.heads * (ctx.qk_head_dim + ctx.value_dim)
+    return AttentionTerms(
+        core_pair=pair,
+        metadata={"my_core_pair": pair},
+    )
+
+
+register_attention_core("my_core", my_core)
+```
+
+- `projection_linear`：投影和逐 token 计算，进入区间代价的线性系数 `A`。
+- `sparse_linear`：按选中 token 数量计算、但不产生 prefix 交互的部分，也进入 `A`。
+- `index_projection`、`index_backward`：Indexer 的线性工作量，分别按 GEMM/Indexer 先验折算后进入 `A`。
+- `core_pair`：随历史 prefix 和当前区间交互增长的部分，进入二次/prefix 系数 `B`。
+- `owner_pair`：只在拥有 Indexer 或其他 owner 能力的层计入的交互项，进入 `B`，由 stage 聚合器按层归属累加。
+
+新增 projection、core 或 Indexer 时，只要它的工作量可以归入上述项，provider、系数组合器和现有求解器都不需要修改。组合结果会写入系数快照的 `attention_capabilities` 和数值 terms，便于检查实际选择了哪种结构。
+
+### 3. 判断是否需要增加代价项
+
+判断标准不是“结构名字是否新”，而是新结构对 Chunk 区间 `[x,y]` 的依赖形式是否仍能由当前 `StageCost` 表示。
+
+可以归入现有项的情况：
+
+| 新结构的工作量依赖 | 归入项 | 判定依据 |
+|---|---|---|
+| 每个 token 固定产生的计算 | `linear` | 对区间长度是 `O(y-x)` |
+| 当前 token 与历史 prefix 交互 | `pair` | 可写成 `s*x + (s²+s)/2`，或等价势函数增量 |
+| top-k、路由采样带来的平方根波动 | `routing` | 可写成 `Delta*sqrt(s)` |
+| 每个 Chunk 的常数开销 | `fixed` | 与区间位置和长度无关的 `O_p` |
+
+其中 `fixed` 是理论 `StageCost` 已有的表达能力，但当前静态 attention provider 的 `AttentionTerms` 尚未提供 fixed 字段，静态 builder 也要求 `per_chunk_fixed_cost.mode: zero` 并将 stage fixed 设为 0。新结构如果确实产生固定 Chunk 开销，需要先扩展 `AttentionTerms`、`LayerCoefficients` 和 builder 的聚合逻辑，不能仅靠注册 provider 宣称已经计入。
+
+需要扩展代价模型的情况包括：
+
+- 出现 `log(s)`、`s^alpha` 或其他不能表示为线性、pair、平方根项的长度依赖；
+- 代价依赖多个历史 Chunk，而不是当前区间的 `(start, end)`；
+- 新结构引入跨 Chunk 或跨 stage 的耦合；
+- 计算边界由不规则 token 集合、内容特征或运行时状态决定；
+- 固定项不再是每个 stage 的常数，而是随 Chunk 位置变化。
+
+此时不能为了复用现有接口而强行塞进 `linear` 或 `pair`。应按以下顺序扩展：
+
+1. 在 `StageCost` 或等价的代价接口中增加明确的参数或项；
+2. 更新 `cost`、`max_end` 和必要的反解逻辑；
+3. 更新 Grid/DP/连续求解器使用的可达性判断；
+4. 更新 `verification.py`，确保验证器独立复算新项；
+5. 更新序列化快照、配置契约和回归测试。
+
+如果新项破坏了当前端点单调性，现有阈值搜索也不能直接复用，应改用能处理该结构的 DP 或新的状态空间求解器。若目标从 Chunk-stage minimax 变成完整 flow-shop makespan，则需要扩展 `WorkloadProblem` 和求解器目标，不能只新增一个 attention provider。
+
+### 4. 推荐扩展流程
+
+```text
+新配置格式？
+  ├─ 否：复用已有 model adapter
+  └─ 是：新增并注册 model adapter，归一化模型字段
+              │
+              ▼
+新增 attention 能力？
+  ├─ 是：注册 projection/core/indexer provider
+  └─ 否：复用已有 capability 组合
+              │
+              ▼
+检查区间依赖是否属于 linear/pair/routing/fixed
+  ├─ 是：填充 AttentionTerms，复用现有 solver
+  └─ 否：扩展 StageCost、求解器、验证和序列化
+```
 
 ## 求解器
 
@@ -145,7 +266,7 @@ python3 -m compileall -q chunkpipe_solver tests
 
 - 只支持 `training.phase: pretrain`，不建模激活重计算。
 - 当前目标是 chunk-stage 绝对负载 minimax，不是完整 flow-shop completion-time 优化。
-- 静态构造器只支持 LoongForge 当前 GLM/DSA 字段和 uniform 系统路由偏斜。
+- 内置静态模型适配器目前只有 LoongForge；注意力 provider 已按 MHA/GQA/MLA、Dense/Sparse Core 和 Indexer 能力解耦，其他框架可注册适配器或直接使用预声明系数。
 - PP decoder 分层由输入显式给定或均匀生成；本工具不优化 PP 层边界。
 - 固定 chunk 数是 v1 契约；不规则合法边界集合或跨 chunk 历史约束需要新的状态空间求解器。
 - 解析 FLOPs 与 `equivalent_flops` 都是训练前模型；最终真实性仍取决于公式和先验是否匹配目标执行语义。
