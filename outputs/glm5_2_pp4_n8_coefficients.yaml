@@ -1,0 +1,71 @@
+schema_version: chunkpipe-coefficients/v1
+sequence_length: 1048576
+chunk_count: 8
+objective_unit: flops
+constraints:
+  alignment: 128
+  min_chunk_tokens: 4096
+  max_chunk_tokens: 1048576
+stages:
+- name: stage_0
+  fixed: 0.0
+  linear: 88980062208.0
+  pair: 49152.0
+  routing: 0.0
+  metadata:
+    decoder_range:
+    - 0
+    - 18
+    indexer_layers: 6
+    moe_layers: 15
+- name: stage_1
+  fixed: 0.0
+  linear: 101044715520.0
+  pair: 40960.0
+  routing: 0.0
+  metadata:
+    decoder_range:
+    - 18
+    - 38
+    indexer_layers: 5
+    moe_layers: 20
+- name: stage_2
+  fixed: 0.0
+  linear: 101044715520.0
+  pair: 40960.0
+  routing: 0.0
+  metadata:
+    decoder_range:
+    - 38
+    - 58
+    indexer_layers: 5
+    moe_layers: 20
+- name: stage_3
+  fixed: 0.0
+  linear: 101044715520.0
+  pair: 40960.0
+  routing: 0.0
+  metadata:
+    decoder_range:
+    - 58
+    - 78
+    indexer_layers: 5
+    moe_layers: 20
+metadata:
+  model_source: /Users/zhanglingyun/Desktop/long_context_pipe/code/chunkpipe_nonuniform/LoongForge/configs/models/glm5.2/glm5_2.yaml
+  objective_unit: flops
+  coefficient_source: static_graph
+  pipeline_decoder_boundaries:
+  - 0
+  - 18
+  - 38
+  - 58
+  - 78
+  layer_terms:
+    mla: 990117888.0
+    indexer_projection: 37486592.0
+    indexer_backward: 33554432.0
+    sparse_attention: 1996488704.0
+    dense_mlp: 1358954496.0
+    moe_mlp: 2047868928.0
+    effective_topk: 2048.0

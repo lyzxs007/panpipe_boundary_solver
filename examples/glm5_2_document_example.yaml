@@ -1,0 +1,67 @@
+schema_version: chunkpipe-boundary-input/v1
+
+model:
+  loader: loongforge
+  config_path: ../../code/chunkpipe_nonuniform/LoongForge/configs/models/glm5.2/glm5_2.yaml
+  expected: {family: glm, num_decoder_layers: 78, hidden_size: 6144}
+  runtime_overrides:
+    moe_router_topk: 8
+
+training:
+  phase: pretrain
+  sequence_length: 1048576
+  micro_batch_size: 1
+  precision: bf16
+  activation_recomputation: false
+
+parallel:
+  tensor_parallel: 8
+  pipeline_parallel: 4
+  virtual_pipeline_parallel: 1
+  expert_parallel: 8
+  expert_tensor_parallel: 1
+  context_parallel: 1
+  data_parallel: 1
+  sequence_parallel: true
+  pipeline_partition:
+    mode: explicit
+    decoder_layer_boundaries: [0, 18, 38, 58, 78]
+    module_placement: {embedding_stage: 0, output_logits_stage: 3, mtp_stage: 3}
+
+workload_model:
+  objective_unit: flops
+  objective: chunk_minimax
+  accounting:
+    coefficient_source: predeclared_override
+    per_chunk_fixed_cost: {mode: zero}
+    activation_recomputation: false
+  coefficient_overrides:
+    provenance: analytic_document_example
+    stages:
+      - {name: stage_0, fixed: 0, linear: 8.898e10, pair: 49152, routing: 0}
+      - {name: stage_1, fixed: 0, linear: 1.0104e11, pair: 40960, routing: 0}
+      - {name: stage_2, fixed: 0, linear: 1.0104e11, pair: 40960, routing: 0}
+      - {name: stage_3, fixed: 0, linear: 1.0104e11, pair: 40960, routing: 0}
+  moe_routing:
+    systematic_skew: {mode: uniform}
+    sampling_fluctuation: {mode: disabled}
+
+chunking:
+  chunk_count: {mode: fixed, value: 8}
+  constraints:
+    alignment: 128
+    min_chunk_tokens: {mode: explicit, value: 4096}
+    max_chunk_tokens: {mode: disabled}
+
+solver:
+  algorithm: grid_threshold
+  integer:
+    relative_load_tolerance: 1.0e-14
+    absolute_load_tolerance: 0.25
+    max_iterations: 240
+  fallback: {max_grid_states: 200000}
+
+artifacts:
+  output_path: ../outputs/glm5_2_document_example_boundaries.yaml
+  coefficient_snapshot_path: ../outputs/glm5_2_document_example_coefficients.yaml
+  include_solver_certificate: true

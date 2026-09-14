@@ -1,0 +1,73 @@
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from .domain import SolveResult, WorkloadProblem
+
+
+def problem_snapshot(problem: WorkloadProblem) -> dict[str, Any]:
+    c = problem.constraints
+    return {
+        "schema_version": "chunkpipe-coefficients/v1",
+        "sequence_length": c.sequence_length,
+        "chunk_count": c.chunk_count,
+        "objective_unit": problem.metadata.get("objective_unit", "flops"),
+        "constraints": {
+            "alignment": c.alignment,
+            "min_chunk_tokens": c.min_chunk_tokens,
+            "max_chunk_tokens": c.max_chunk_tokens,
+        },
+        "stages": [
+            {
+                "name": stage.name,
+                "fixed": stage.fixed,
+                "linear": stage.linear,
+                "pair": stage.pair,
+                "routing": stage.routing,
+                "metadata": stage.metadata,
+            }
+            for stage in problem.stages
+        ],
+        "metadata": problem.metadata,
+    }
+
+
+def solution_document(
+    problem: WorkloadProblem, result: SolveResult, verification: dict[str, Any]
+) -> dict[str, Any]:
+    c = problem.constraints
+    return {
+        "schema_version": "chunkpipe-boundary-output/v1",
+        "sequence_length": c.sequence_length,
+        "chunk_count": c.chunk_count,
+        "alignment": c.alignment,
+        "boundaries": list(result.boundaries),
+        "chunk_lengths": list(result.chunk_lengths),
+        "objective": {
+            "type": "chunk_minimax",
+            "unit": problem.metadata.get("objective_unit", "flops"),
+            "threshold": result.objective,
+        },
+        "certificate": {
+            "solver": result.solver,
+            "exact_on_configured_domain": result.exact_on_domain,
+            "total_length_valid": verification["constraints_valid"],
+            "alignment_valid": verification["constraints_valid"],
+            "constraints_valid": verification["constraints_valid"],
+            "max_objective_residual": verification["max_objective_residual"],
+            **result.metadata,
+        },
+        "chunks": verification["chunks"],
+    }
+
+
+def write_yaml(path: str | Path, data: dict[str, Any]) -> None:
+    destination = Path(path).expanduser().resolve()
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_text(
+        yaml.safe_dump(data, sort_keys=False, allow_unicode=True, width=120),
+        encoding="utf-8",
+    )

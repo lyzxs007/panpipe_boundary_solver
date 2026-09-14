@@ -1,0 +1,151 @@
+# ChunkPipe Boundary Solver
+
+基于训练前静态配置构造 ChunkPipe 工作量模型，并求解满足长度与对齐约束的不均匀序列边界。实现与 LoongForge 训练执行路径解耦：不启动训练、不探测 GPU，也不依赖运行时吞吐数据。
+
+## 设计目标
+
+- 输入只包含训练前已知的模型、训练、并行配置和显式声明的经验先验。
+- 将配置适配、系数构造、数学问题、求解算法、验证和序列化分层。
+- 默认以理论 FLOPs 为目标单位；可选 `equivalent_flops` 使用预声明的相对效率先验。
+- 对配置的 minimax 目标输出可复算证书；不将该目标等同于完整异质流水线 makespan。
+- 求解器通过注册表替换，便于后续加入新的连续、整数或 flow-shop 算法。
+
+## 数据流
+
+```text
+输入 YAML
+  │
+  ├─ config.py：语法与顶层契约
+  ├─ adapters/loongforge.py：读取模型 YAML、应用静态 override
+  ├─ coefficients.py：解析图结构并生成解析系数
+  └─ builder.py：组装 stage、约束和 WorkloadProblem
+         │
+         ├─ registry.py：选择或创建求解器
+         ├─ solvers/*：生成候选边界和算法证书
+         ├─ verification.py：从原始 stage 系数独立复算
+         └─ serialization.py：写出边界及系数快照 YAML
+```
+
+`pipeline.py` 只负责编排上述步骤，不包含具体模型公式或求解逻辑。
+
+## 工作量对象
+
+每个流水 stage 由 `StageCost(fixed, linear, pair, routing)` 表示。区间 `[x,y]` 的代价为：
+
+```text
+T_p(x,y) = O_p + Phi_p(y) - Phi_p(x) + Delta_p * sqrt(y-x)
+Phi_p(z) = (A_p + B_p/2)z + B_p z^2/2
+```
+
+问题目标是：
+
+```text
+minimize max_{chunk i, stage p} T_p(b_i, b_{i+1})
+```
+
+约束包含固定 chunk 数、总序列长度、最小/最大 chunk 长度和边界对齐。激活重计算不属于当前工作量模型，配置启用时会直接报错，避免形成错误系数。
+
+## 目录职责
+
+- `chunkpipe_solver/config.py`：加载 `chunkpipe-boundary-input/v1`，检查必需顶层字段。
+- `chunkpipe_solver/adapters/`：把外部训练框架配置转换为建模所需字段。目前提供轻量 LoongForge YAML 适配器。
+- `chunkpipe_solver/coefficients.py`：计算 MLA、DSA Indexer、稀疏核心注意力、Dense FFN、MoE 和路由波动项。
+- `chunkpipe_solver/builder.py`：处理 PP 分层、IndexShare 归属、模块放置和 chunk 约束。
+- `chunkpipe_solver/domain.py`：框架无关的 stage、约束、问题和结果对象。
+- `chunkpipe_solver/solvers/`：闭式、连续阈值、整数格点阈值和 DP 求解器。
+- `chunkpipe_solver/registry.py`：求解器注册与 `auto` 选择策略。
+- `chunkpipe_solver/verification.py`：不信任求解器缓存，逐边逐 stage 复算目标及约束。
+- `chunkpipe_solver/serialization.py`：输出边界 YAML 和标准化系数快照。
+- `tests/`：解析系数、算法等价性、异常约束和输出契约测试。
+
+## 安装与运行
+
+建议在本目录创建隔离环境后安装：
+
+```bash
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install .
+chunkpipe-boundary examples/glm5_2_pp4_n8.yaml
+```
+
+也可从源码直接运行：
+
+```bash
+PYTHONPATH=. python3 -m chunkpipe_solver examples/glm5_2_pp4_n8.yaml
+```
+
+运行后 CLI 打印所选求解器、目标值和边界；详细结果写入 `artifacts.output_path`，规范化系数写入可选的 `coefficient_snapshot_path`。
+
+## 输入 YAML
+
+顶层字段如下：
+
+| 字段 | 作用 |
+|---|---|
+| `schema_version` | 当前必须为 `chunkpipe-boundary-input/v1` |
+| `model` | 模型加载器、模型 YAML、预期身份和静态覆盖值 |
+| `training` | pretrain、序列长度、精度等训练前配置 |
+| `parallel` | TP/PP/EP/ETP/CP/DP 及 PP decoder 边界 |
+| `execution_semantics` | DSA 后端、Indexer 与 top-k padding 语义 |
+| `workload_model` | 目标单位、系数来源、模块计入范围、路由先验 |
+| `chunking` | 固定 chunk 数、边界对齐和长度约束 |
+| `solver` | 算法、数值容差、迭代与 DP 预算 |
+| `artifacts` | 输出边界与系数快照路径 |
+
+相对路径均以输入 YAML 所在目录为基准。完整静态示例见 `examples/glm5_2_pp4_n8.yaml`。
+
+### 静态解析系数
+
+`coefficient_source: static_graph` 从模型结构和并行配置推导系数。`objective_unit: flops` 时所有效率比例固定为 1；`equivalent_flops` 才读取 `analytic_efficiency_priors`。这些比例必须在训练前声明，不能来自本次训练的 GPU 实测。
+
+MoE 系统偏斜当前只支持 `uniform`。采样波动可禁用，或使用配置中给定置信度/相关因子的解析先验生成 `Delta_p`。
+
+### 预声明 stage 系数
+
+`coefficient_source: predeclared_override` 直接读取每个 stage 的 `fixed/linear/pair/routing`。该路径不会先计算静态 layer 系数，适合复现实验、文档反推或接入其他解析模型。stage 数必须与 PP 一致。示例见 `examples/glm5_2_document_example.yaml`。
+
+## 求解器
+
+| 名称 | 适用范围 | 性质与主要复杂度 |
+|---|---|---|
+| `closed_form` | 同质 stage、`routing=0` 的连续松弛基线 | 按总势函数等分；`O(N)`，不声明整数格点最优 |
+| `continuous_threshold` | 连续边界、异质 stage、可含路由项，要求 `alignment=1` | 外层 safeguarded Newton/二分，stage 反解；约 `O(PNI)` |
+| `grid_threshold` | 规则 C2 对齐格点 | 阈值可达与格点回溯；在实现支持的区间可达域上给出精确证书 |
+| `minimax_dp` | 小规模规则格点或独立精确核验 | 精确 minimax DP；朴素时间 `O(PNM²)`，受预算保护 |
+| `auto` | 默认生产入口 | 始终使用整数格点阈值；`alignment=1` 仍表示整数 token 格点 |
+
+其中 `P` 是 stage 数，`N` 是 chunk 数，`M=L/alignment`，`I` 是数值迭代次数。DP 的 `max_grid_states` 实际作为转移预算，避免在 1M 上下文上意外触发二次爆炸。
+
+新增算法时继承 `solvers/base.py` 的 `BoundarySolver`，实现 `solve(problem, options)`，再通过 `register_solver(name, factory)` 注册。模型构造和输出层无需修改；新算法仍会经过统一独立验证。`closed_form` 和 `continuous_threshold` 需显式选择，用于连续松弛分析；默认 `auto` 保持边界为整数 token。
+
+## 输出与证书
+
+边界输出包含：
+
+- `boundaries` 与 `chunk_lengths`；
+- 目标类型、单位和最终阈值；
+- 求解器名称及其适用域内的精确性声明；
+- 阈值 bracket 或算法附加信息；
+- 每个 chunk 的逐 stage 代价、活跃瓶颈和长度裁剪状态；
+- 总长度、对齐、长度限制与目标残差复算结果。
+
+`exact_on_configured_domain` 仅说明对当前配置的 minimax 问题及该求解器声明的计算域成立，不代表真实训练 makespan 全局最优。系数快照用于审计最终进入求解器的数值，而非记录训练实测。
+
+## 验证
+
+```bash
+PYTHONPATH=. python3 -m unittest discover -s tests -v
+python3 -m compileall -q chunkpipe_solver tests
+```
+
+验证覆盖：静态 GLM-5.2 系数、同质闭式势增量、连续与闭式对照、safeguarded Newton、含路由项的连续可行性、格点阈值/DP/穷举一致性、无效 IndexShare、不可行对齐约束、非有限数拒绝及输出单位。两个 GLM 示例还用于反向检查文档边界。
+
+## 当前边界
+
+- 只支持 `training.phase: pretrain`，不建模激活重计算。
+- 当前目标是 chunk-stage 绝对负载 minimax，不是完整 flow-shop completion-time 优化。
+- 静态构造器只支持 LoongForge 当前 GLM/DSA 字段和 uniform 系统路由偏斜。
+- PP decoder 分层由输入显式给定或均匀生成；本工具不优化 PP 层边界。
+- 固定 chunk 数是 v1 契约；不规则合法边界集合或跨 chunk 历史约束需要新的状态空间求解器。
+- 解析 FLOPs 与 `equivalent_flops` 都是训练前模型；最终真实性仍取决于公式和先验是否匹配目标执行语义。
