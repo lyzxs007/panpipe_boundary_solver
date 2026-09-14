@@ -1,0 +1,215 @@
+schema_version: chunkpipe-boundary-output/v1
+sequence_length: 1048576
+chunk_count: 8
+alignment: 128
+boundaries:
+- 0
+- 361088
+- 516864
+- 636416
+- 737152
+- 825856
+- 906112
+- 979840
+- 1048576
+chunk_lengths:
+- 361088
+- 155776
+- 119552
+- 100736
+- 88704
+- 80256
+- 73728
+- 68736
+objective:
+  type: chunk_minimax
+  unit: flops
+  threshold: 1.2986149826356838e+17
+certificate:
+  solver: grid_threshold
+  exact_on_configured_domain: true
+  total_length_valid: true
+  alignment_valid: true
+  constraints_valid: true
+  max_objective_residual: 0.0
+  threshold_lower: 1.2986149826356837e+17
+  threshold_upper: 1.2986149826356838e+17
+  previous_float_threshold: 1.2986149826356837e+17
+  previous_float_threshold_feasible: false
+chunks:
+- index: 0
+  start: 0
+  end: 361088
+  length: 361088
+  bottleneck: 1.2977325737194291e+17
+  active_stages:
+  - stage_2
+  - stage_3
+  - stage_4
+  - stage_5
+  - stage_6
+  stage_costs:
+    stage_0: 1.2976133058330624e+17
+    stage_1: 1.1355160020045005e+17
+    stage_2: 1.2977325737194291e+17
+    stage_3: 1.2977325737194291e+17
+    stage_4: 1.2977325737194291e+17
+    stage_5: 1.2977325737194291e+17
+    stage_6: 1.2977325737194291e+17
+    stage_7: 1.0285985537458176e+17
+  min_clipped: false
+  max_clipped: false
+- index: 1
+  start: 361088
+  end: 516864
+  length: 155776
+  bottleneck: 1.2985797137399808e+17
+  active_stages:
+  - stage_2
+  - stage_3
+  - stage_4
+  - stage_5
+  - stage_6
+  stage_costs:
+    stage_0: 1.2985282607028634e+17
+    stage_1: 1.1362572495224832e+17
+    stage_2: 1.2985797137399808e+17
+    stage_3: 1.2985797137399808e+17
+    stage_4: 1.2985797137399808e+17
+    stage_5: 1.2985797137399808e+17
+    stage_6: 1.2985797137399808e+17
+    stage_7: 9.977912309789491e+16
+  min_clipped: false
+  max_clipped: false
+- index: 2
+  start: 516864
+  end: 636416
+  length: 119552
+  bottleneck: 1.2986149826356838e+17
+  active_stages:
+  - stage_2
+  - stage_3
+  - stage_4
+  - stage_5
+  - stage_6
+  stage_costs:
+    stage_0: 1.298575494437929e+17
+    stage_1: 1.1362881098062234e+17
+    stage_2: 1.2986149826356838e+17
+    stage_3: 1.2986149826356838e+17
+    stage_4: 1.2986149826356838e+17
+    stage_5: 1.2986149826356838e+17
+    stage_6: 1.2986149826356838e+17
+    stage_7: 9.9227012790485e+16
+  min_clipped: false
+  max_clipped: false
+- index: 3
+  start: 636416
+  end: 737152
+  length: 100736
+  bottleneck: 1.2978318012212838e+17
+  active_stages:
+  - stage_2
+  - stage_3
+  - stage_4
+  - stage_5
+  - stage_6
+  stage_costs:
+    stage_0: 1.297798527975424e+17
+    stage_1: 1.1356028260686234e+17
+    stage_2: 1.2978318012212838e+17
+    stage_3: 1.2978318012212838e+17
+    stage_4: 1.2978318012212838e+17
+    stage_5: 1.2978318012212838e+17
+    stage_6: 1.2978318012212838e+17
+    stage_7: 9.888011498029056e+16
+  min_clipped: false
+  max_clipped: false
+- index: 4
+  start: 737152
+  end: 825856
+  length: 88704
+  bottleneck: 1.2969957425519002e+17
+  active_stages:
+  - stage_2
+  - stage_3
+  - stage_4
+  - stage_5
+  - stage_6
+  stage_costs:
+    stage_0: 1.2969664434929664e+17
+    stage_1: 1.1348712747329126e+17
+    stage_2: 1.2969957425519002e+17
+    stage_3: 1.2969957425519002e+17
+    stage_4: 1.2969957425519002e+17
+    stage_5: 1.2969957425519002e+17
+    stage_6: 1.2969957425519002e+17
+    stage_7: 9.863314551078912e+16
+  min_clipped: false
+  max_clipped: false
+- index: 5
+  start: 825856
+  end: 906112
+  length: 80256
+  bottleneck: 1.2978863741494886e+17
+  active_stages:
+  - stage_2
+  - stage_3
+  - stage_4
+  - stage_5
+  - stage_6
+  stage_costs:
+    stage_0: 1.29785986547712e+17
+    stage_1: 1.1356505773808026e+17
+    stage_2: 1.2978863741494886e+17
+    stage_3: 1.2978863741494886e+17
+    stage_4: 1.2978863741494886e+17
+    stage_5: 1.2978863741494886e+17
+    stage_6: 1.2978863741494886e+17
+    stage_7: 9.857056527876096e+16
+  min_clipped: false
+  max_clipped: false
+- index: 6
+  start: 906112
+  end: 979840
+  length: 73728
+  bottleneck: 1.2964802775220224e+17
+  active_stages:
+  - stage_2
+  - stage_3
+  - stage_4
+  - stage_5
+  - stage_6
+  stage_costs:
+    stage_0: 1.296455925057454e+17
+    stage_1: 1.1344202428317696e+17
+    stage_2: 1.2964802775220224e+17
+    stage_3: 1.2964802775220224e+17
+    stage_4: 1.2964802775220224e+17
+    stage_5: 1.2964802775220224e+17
+    stage_6: 1.2964802775220224e+17
+    stage_7: 9.836513443027354e+16
+  min_clipped: false
+  max_clipped: false
+- index: 7
+  start: 979840
+  end: 1048576
+  length: 68736
+  bottleneck: 1.298543470926889e+17
+  active_stages:
+  - stage_2
+  - stage_3
+  - stage_4
+  - stage_5
+  - stage_6
+  stage_costs:
+    stage_0: 1.2985207673271091e+17
+    stage_1: 1.1362255370610278e+17
+    stage_2: 1.298543470926889e+17
+    stage_3: 1.298543470926889e+17
+    stage_4: 1.298543470926889e+17
+    stage_5: 1.298543470926889e+17
+    stage_6: 1.298543470926889e+17
+    stage_7: 9.844342353454694e+16
+  min_clipped: false
+  max_clipped: false

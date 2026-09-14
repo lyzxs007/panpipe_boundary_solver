@@ -100,6 +100,14 @@ metadata:
   model_source: /Users/zhanglingyun/Desktop/long_context_pipe/code/chunkpipe_nonuniform/LoongForge/configs/models/glm5.2/glm5_2.yaml
   objective_unit: flops
   coefficient_source: static_graph
+  layer_terms:
+    mla: 990117888.0
+    sparse_attention: 1996488704.0
+    effective_topk: 2048.0
+    indexer_projection: 37486592.0
+    indexer_backward: 33554432.0
+    dense_mlp: 1358954496.0
+    moe_mlp: 2047868928.0
   pipeline_decoder_boundaries:
   - 0
   - 10
@@ -110,11 +118,7 @@ metadata:
   - 58
   - 70
   - 78
-  layer_terms:
-    mla: 990117888.0
-    indexer_projection: 37486592.0
-    indexer_backward: 33554432.0
-    sparse_attention: 1996488704.0
-    dense_mlp: 1358954496.0
-    moe_mlp: 2047868928.0
-    effective_topk: 2048.0
+  attention_capabilities:
+    projection: mla
+    core: sparse_topk
+    indexer: dsa_indexer
