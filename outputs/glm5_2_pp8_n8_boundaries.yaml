@@ -36,6 +36,78 @@ certificate:
   threshold_upper: 9640030189387776.0
   previous_float_threshold: 9640030189387774.0
   previous_float_threshold_feasible: false
+pipeline:
+  pipeline_parallel: 8
+  virtual_pipeline_parallel: 1
+  layout: null
+  stages:
+  - name: stage_0
+    pp_rank: 0
+    vpp_rank: 0
+    decoder_range:
+    - 0
+    - 10
+    num_decoder_layers: 10
+    modules:
+    - embedding
+  - name: stage_1
+    pp_rank: 1
+    vpp_rank: 0
+    decoder_range:
+    - 10
+    - 18
+    num_decoder_layers: 8
+    modules: []
+  - name: stage_2
+    pp_rank: 2
+    vpp_rank: 0
+    decoder_range:
+    - 18
+    - 26
+    num_decoder_layers: 8
+    modules: []
+  - name: stage_3
+    pp_rank: 3
+    vpp_rank: 0
+    decoder_range:
+    - 26
+    - 34
+    num_decoder_layers: 8
+    modules: []
+  - name: stage_4
+    pp_rank: 4
+    vpp_rank: 0
+    decoder_range:
+    - 34
+    - 46
+    num_decoder_layers: 12
+    modules: []
+  - name: stage_5
+    pp_rank: 5
+    vpp_rank: 0
+    decoder_range:
+    - 46
+    - 58
+    num_decoder_layers: 12
+    modules: []
+  - name: stage_6
+    pp_rank: 6
+    vpp_rank: 0
+    decoder_range:
+    - 58
+    - 70
+    num_decoder_layers: 12
+    modules: []
+  - name: stage_7
+    pp_rank: 7
+    vpp_rank: 0
+    decoder_range:
+    - 70
+    - 78
+    num_decoder_layers: 8
+    modules:
+    - mtp x1
+    - output_logits
 chunks:
 - index: 0
   start: 0
