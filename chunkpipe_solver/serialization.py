@@ -39,7 +39,9 @@ def solution_document(
     problem: WorkloadProblem, result: SolveResult, verification: dict[str, Any]
 ) -> dict[str, Any]:
     c = problem.constraints
-    return {
+    pipeline = problem.metadata.get("pipeline")
+    chunks = _augment_chunks(verification["chunks"], problem, pipeline)
+    document = {
         "schema_version": "chunkpipe-boundary-output/v1",
         "sequence_length": c.sequence_length,
         "chunk_count": c.chunk_count,
@@ -60,8 +62,34 @@ def solution_document(
             "max_objective_residual": verification["max_objective_residual"],
             **result.metadata,
         },
-        "chunks": verification["chunks"],
     }
+    if pipeline is not None:
+        document["pipeline"] = pipeline
+    document["chunks"] = chunks
+    return document
+
+
+def _augment_chunks(
+    chunks: list[dict[str, Any]], problem: WorkloadProblem, pipeline: dict[str, Any] | None
+) -> list[dict[str, Any]]:
+    """Add per-device aggregation to each chunk when VPP interleaving is active."""
+    if not pipeline or int(pipeline.get("virtual_pipeline_parallel", 1)) <= 1:
+        return chunks
+    pp_rank_of = {
+        stage.name: int(stage.metadata.get("pp_rank", 0)) for stage in problem.stages
+    }
+    augmented: list[dict[str, Any]] = []
+    for chunk in chunks:
+        stage_costs = chunk.get("stage_costs", {})
+        device_costs: dict[str, float] = {}
+        for name, cost in stage_costs.items():
+            key = f"device_{pp_rank_of.get(name, 0)}"
+            device_costs[key] = device_costs.get(key, 0.0) + cost
+        record = dict(chunk)
+        record["device_costs"] = device_costs
+        record["device_bottleneck"] = max(device_costs.values()) if device_costs else 0.0
+        augmented.append(record)
+    return augmented
 
 
 def write_yaml(path: str | Path, data: dict[str, Any]) -> None:

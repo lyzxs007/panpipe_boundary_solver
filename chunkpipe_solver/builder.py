@@ -8,6 +8,7 @@ from .coefficients import LayerCoefficients, build_layer_coefficients
 from .config import InputConfig
 from .domain import ChunkConstraints, StageCost, WorkloadProblem
 from .errors import ConfigError
+from .layout import VirtualStage, build_virtual_stages_from_layout
 
 
 _PREDECLARED_SOURCES = {"predeclared", "predeclared_override"}
@@ -36,6 +37,7 @@ def build_static_problem(config: InputConfig) -> WorkloadProblem:
     model: dict[str, Any] = {}
     layer_terms: dict[str, float] = {}
     capabilities: dict[str, str] = {}
+    pipeline_meta: dict[str, Any] | None = None
     adapter = None
     if coefficient_source == "static_graph":
         model_section = config.section("model")
@@ -46,7 +48,8 @@ def build_static_problem(config: InputConfig) -> WorkloadProblem:
             )
         adapter = create_model_adapter(loader)
         model = adapter.load_model(config)
-        boundaries = _pipeline_boundaries(parallel, int(model["num_layers"]))
+        virtual_stages, layout_spec = _resolve_virtual_stages(parallel, model)
+        boundaries = _decoder_boundaries_of(virtual_stages)
         adapter.validate_partition(boundaries, model)
         architecture = config.raw.get("architecture", {})
         if not isinstance(architecture, dict):
@@ -54,9 +57,12 @@ def build_static_problem(config: InputConfig) -> WorkloadProblem:
         coefficients = build_layer_coefficients(
             model, parallel, execution, workload, architecture
         )
-        stages = _build_stages(boundaries, model, coefficients, adapter, workload, parallel)
+        stages = _build_stages(
+            virtual_stages, model, coefficients, adapter, workload, parallel
+        )
         layer_terms = coefficients.terms
         capabilities = coefficients.attention_capabilities
+        pipeline_meta = _pipeline_metadata(parallel, virtual_stages, layout_spec)
     elif coefficient_source in _PREDECLARED_SOURCES:
         stages = _override_stages(workload, coefficient_source)
         pp = int(parallel.get("pipeline_parallel", len(stages)))
@@ -77,6 +83,8 @@ def build_static_problem(config: InputConfig) -> WorkloadProblem:
         metadata["pipeline_decoder_boundaries"] = boundaries
     if capabilities:
         metadata["attention_capabilities"] = capabilities
+    if pipeline_meta is not None:
+        metadata["pipeline"] = pipeline_meta
     problem = WorkloadProblem(
         constraints=constraints,
         stages=tuple(stages),
@@ -86,24 +94,152 @@ def build_static_problem(config: InputConfig) -> WorkloadProblem:
     return problem
 
 
-def _pipeline_boundaries(parallel: dict[str, Any], layers: int) -> list[int]:
-    partition = parallel.get("pipeline_partition", {})
-    mode = partition.get("mode", "explicit")
+def _resolve_virtual_stages(
+    parallel: dict[str, Any], model: dict[str, Any]
+) -> tuple[list[VirtualStage], str | None]:
+    """Resolve the virtual pipeline stages from layout / VPP / PP config.
+
+    Three inputs are supported, in priority order:
+
+    1. an explicit Megatron ``pipeline-model-parallel-layout`` string;
+    2. a default VPP split when ``virtual_pipeline_parallel > 1`` (uniform, or
+       explicit ``decoder_layer_boundaries`` of length ``PP*VPP+1``);
+    3. the plain ``PP`` partition (``VPP = 1``), identical to earlier behaviour.
+    """
     pp = int(parallel.get("pipeline_parallel", 1))
+    vpp = int(parallel.get("virtual_pipeline_parallel", 1))
+    if pp <= 0 or vpp <= 0:
+        raise ConfigError("pipeline_parallel and virtual_pipeline_parallel must be positive")
+    num_layers = int(model["num_layers"])
+
+    partition = parallel.get("pipeline_partition", {})
+    if not isinstance(partition, dict):
+        raise ConfigError("parallel.pipeline_partition must be a mapping")
+    layout_spec = partition.get("layout") or parallel.get("pipeline_model_parallel_layout")
+    mode = partition.get("mode", "explicit")
+
+    if layout_spec or mode == "layout":
+        if not layout_spec:
+            raise ConfigError("pipeline_partition.mode: layout requires a layout string")
+        stages = build_virtual_stages_from_layout(str(layout_spec), pp, vpp)
+        total = sum(stage.num_decoder_layers for stage in stages)
+        if total != num_layers:
+            raise ConfigError(
+                f"pipeline layout covers {total} decoder layers, but the model has {num_layers}"
+            )
+        return _apply_mtp_layers(stages, model), str(layout_spec)
+
+    num_virtual = pp * vpp
+    boundaries = _decoder_boundaries(partition, mode, num_layers, num_virtual, pp, vpp)
+    placement = _module_placement(partition, num_virtual)
+    mtp_layers = int(model.get("mtp_num_layers", 0))
+    stages = []
+    for index in range(num_virtual):
+        stages.append(VirtualStage(
+            index=index,
+            pp_rank=index % pp,
+            vpp_rank=index // pp,
+            decoder_start=boundaries[index],
+            decoder_end=boundaries[index + 1],
+            embedding=index == placement["embedding_stage"],
+            loss=index == placement["output_logits_stage"],
+            mtp_layers=mtp_layers if index == placement["mtp_stage"] else 0,
+        ))
+    return stages, None
+
+
+def _decoder_boundaries(
+    partition: dict[str, Any], mode: str, num_layers: int, num_virtual: int,
+    pp: int, vpp: int,
+) -> list[int]:
+    """Contiguous decoder-layer boundaries for ``num_virtual`` virtual stages."""
     if mode == "explicit":
         values = partition.get("decoder_layer_boundaries")
         if not isinstance(values, list) or any(not isinstance(value, int) for value in values):
             raise ConfigError("explicit pipeline partition requires integer decoder_layer_boundaries")
         boundaries = list(values)
+        if len(boundaries) != num_virtual + 1:
+            if vpp > 1 and len(boundaries) == pp + 1:
+                raise ConfigError(
+                    "virtual_pipeline_parallel > 1 needs decoder_layer_boundaries of length "
+                    f"pipeline_parallel*virtual_pipeline_parallel+1 ({num_virtual + 1}); provide "
+                    "them or use a pipeline layout string"
+                )
+            raise ConfigError(
+                f"decoder_layer_boundaries must have {num_virtual + 1} entries "
+                "(pipeline_parallel*virtual_pipeline_parallel + 1)"
+            )
     elif mode == "uniform":
-        if layers % pp:
-            raise ConfigError("uniform pipeline partition requires num_layers divisible by PP")
-        boundaries = [index * layers // pp for index in range(pp + 1)]
+        if num_layers % num_virtual:
+            raise ConfigError(
+                "uniform pipeline partition requires num_layers divisible by "
+                "pipeline_parallel*virtual_pipeline_parallel"
+            )
+        boundaries = [index * num_layers // num_virtual for index in range(num_virtual + 1)]
     else:
         raise ConfigError(f"unsupported pipeline partition mode: {mode!r}")
-    if len(boundaries) != pp + 1:
-        raise ConfigError("decoder layer boundary count must equal pipeline_parallel + 1")
     return boundaries
+
+
+def _module_placement(partition: dict[str, Any], num_virtual: int) -> dict[str, int]:
+    placement = partition.get("module_placement", {})
+    if not isinstance(placement, dict):
+        raise ConfigError("pipeline_partition.module_placement must be a mapping")
+    resolved = {
+        "embedding_stage": int(placement.get("embedding_stage", 0)),
+        "output_logits_stage": int(placement.get("output_logits_stage", num_virtual - 1)),
+        "mtp_stage": int(placement.get("mtp_stage", num_virtual - 1)),
+    }
+    for key, value in resolved.items():
+        if not 0 <= value < num_virtual:
+            raise ConfigError(f"module_placement.{key} must be within [0, {num_virtual})")
+    return resolved
+
+
+def _apply_mtp_layers(
+    stages: list[VirtualStage], model: dict[str, Any]
+) -> list[VirtualStage]:
+    """Reconcile layout MTP items with the model's declared MTP layer count."""
+    declared = int(model.get("mtp_num_layers", 0))
+    from_layout = sum(stage.mtp_layers for stage in stages)
+    if declared and from_layout and declared != from_layout:
+        raise ConfigError(
+            f"pipeline layout places {from_layout} MTP layers but the model declares {declared}"
+        )
+    return stages
+
+
+def _decoder_boundaries_of(stages: list[VirtualStage]) -> list[int]:
+    return [stages[0].decoder_start] + [stage.decoder_end for stage in stages]
+
+
+def _pipeline_metadata(
+    parallel: dict[str, Any], stages: list[VirtualStage], layout_spec: str | None,
+) -> dict[str, Any]:
+    pp = int(parallel.get("pipeline_parallel", 1))
+    vpp = int(parallel.get("virtual_pipeline_parallel", 1))
+    return {
+        "pipeline_parallel": pp,
+        "virtual_pipeline_parallel": vpp,
+        "layout": layout_spec,
+        "stages": [
+            {
+                "name": _stage_name(stage, vpp),
+                "pp_rank": stage.pp_rank,
+                "vpp_rank": stage.vpp_rank,
+                "decoder_range": [stage.decoder_start, stage.decoder_end],
+                "num_decoder_layers": stage.num_decoder_layers,
+                "modules": stage.module_labels(),
+            }
+            for stage in stages
+        ],
+    }
+
+
+def _stage_name(stage: VirtualStage, vpp: int) -> str:
+    if vpp <= 1:
+        return f"stage_{stage.pp_rank}"
+    return f"stage_p{stage.pp_rank}_v{stage.vpp_rank}"
 
 
 def _optional_pipeline_boundaries(
@@ -128,8 +264,9 @@ def _optional_pipeline_boundaries(
 
 
 def _build_stages(
-    boundaries: list[int], model: dict[str, Any], coefficients: LayerCoefficients,
-    adapter: Any, workload: dict[str, Any], parallel: dict[str, Any],
+    virtual_stages: list[VirtualStage], model: dict[str, Any],
+    coefficients: LayerCoefficients, adapter: Any, workload: dict[str, Any],
+    parallel: dict[str, Any],
 ) -> list[StageCost]:
     moe_pattern = _moe_pattern(model)
     routing = workload.get("moe_routing", {})
@@ -139,12 +276,13 @@ def _build_stages(
     fixed_mode = workload.get("accounting", {}).get("per_chunk_fixed_cost", {}).get("mode", "zero")
     if fixed_mode != "zero":
         raise ConfigError("runtime fixed costs are forbidden; use per_chunk_fixed_cost.mode: zero")
+    vpp = int(parallel.get("virtual_pipeline_parallel", 1))
+    has_indexer = coefficients.attention_capabilities.get("indexer") != "none"
     stages: list[StageCost] = []
-    for stage_index, (start, end) in enumerate(zip(boundaries, boundaries[1:])):
+    for vstage in virtual_stages:
         linear = pair = routing_delta = 0.0
         owners = moe_layers = 0
-        has_indexer = coefficients.attention_capabilities.get("indexer") != "none"
-        for layer in range(start, end):
+        for layer in range(vstage.decoder_start, vstage.decoder_end):
             owner = adapter.indexer_owner(layer, model) if has_indexer else False
             is_moe = moe_pattern[layer]
             owners += int(owner)
@@ -160,11 +298,18 @@ def _build_stages(
             if owner:
                 pair += coefficients.owner_pair
         stages.append(StageCost(
-            name=f"stage_{stage_index}", fixed=0.0, linear=linear, pair=pair,
+            name=_stage_name(vstage, vpp), fixed=0.0, linear=linear, pair=pair,
             routing=routing_delta,
-            metadata={"decoder_range": [start, end], "indexer_layers": owners, "moe_layers": moe_layers},
+            metadata={
+                "decoder_range": [vstage.decoder_start, vstage.decoder_end],
+                "pp_rank": vstage.pp_rank,
+                "vpp_rank": vstage.vpp_rank,
+                "indexer_layers": owners,
+                "moe_layers": moe_layers,
+                "modules": vstage.module_labels(),
+            },
         ))
-    _add_stage_modules(stages, model, workload, parallel, coefficients)
+    _add_stage_modules(stages, virtual_stages, model, workload, coefficients)
     return stages
 
 
@@ -188,29 +333,29 @@ def _moe_pattern(model: dict[str, Any]) -> list[bool]:
 
 
 def _add_stage_modules(
-    stages: list[StageCost], model: dict[str, Any], workload: dict[str, Any],
-    parallel: dict[str, Any], coefficients: LayerCoefficients,
+    stages: list[StageCost], virtual_stages: list[VirtualStage],
+    model: dict[str, Any], workload: dict[str, Any], coefficients: LayerCoefficients,
 ) -> None:
     accounting = workload.get("accounting", {})
-    placement = parallel.get("pipeline_partition", {}).get("module_placement", {})
-    if not isinstance(placement, dict):
-        raise ConfigError("pipeline_partition.module_placement must be a mapping")
+    include_logits = bool(accounting.get("include_output_logits", False))
+    include_mtp = bool(accounting.get("include_mtp", False))
+    if not include_logits and not include_mtp:
+        return
+    hidden = int(model["hidden_size"])
+    vocab = _padded_vocab(model)
+    total_mtp = int(model.get("mtp_num_layers", 0)) or sum(
+        vstage.mtp_layers for vstage in virtual_stages
+    )
     extras: dict[int, float] = {}
-    if accounting.get("include_output_logits", False):
-        stage_index = int(placement.get("output_logits_stage", len(stages) - 1))
-        vocab = _padded_vocab(model)
-        extras[stage_index] = extras.get(stage_index, 0.0) + (
-            6 * int(model["hidden_size"]) * vocab * (int(model.get("mtp_num_layers", 0)) + 1)
-        )
-    if accounting.get("include_mtp", False):
-        stage_index = int(placement.get("mtp_stage", len(stages) - 1))
-        mtp_layers = int(model.get("mtp_num_layers", 0))
-        extras[stage_index] = extras.get(stage_index, 0.0) + (
-            mtp_layers * (coefficients.moe_owner_linear + 12 * int(model["hidden_size"]) ** 2)
-        )
+    for vstage in virtual_stages:
+        extra = 0.0
+        if include_logits and vstage.loss:
+            extra += 6 * hidden * vocab * (total_mtp + 1)
+        if include_mtp and vstage.mtp_layers:
+            extra += vstage.mtp_layers * (coefficients.moe_owner_linear + 12 * hidden ** 2)
+        if extra:
+            extras[vstage.index] = extras.get(vstage.index, 0.0) + extra
     for stage_index, extra in extras.items():
-        if not 0 <= stage_index < len(stages):
-            raise ConfigError("module placement stage index is outside pipeline_parallel")
         old = stages[stage_index]
         stages[stage_index] = StageCost(
             name=old.name, fixed=old.fixed, linear=old.linear + extra, pair=old.pair,

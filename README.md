@@ -52,7 +52,8 @@ minimize max_{chunk i, stage p} T_p(b_i, b_{i+1})
 - `chunkpipe_solver/adapters/`：把外部训练框架配置转换为建模所需的规范字段。目前提供 LoongForge YAML 适配器和直接声明参数的 inline 适配器，也支持通过 registry 注册其他框架。
 - `chunkpipe_solver/providers/attention.py`：按注意力投影、注意力核心和 Indexer 能力组合公式；模型家族不绑定这些结构。
 - `chunkpipe_solver/coefficients.py`：将 attention provider、Dense FFN、MoE 和路由波动项组合成可审计的 stage 系数；当前 FFN/MoE 公式仍集中在此处。
-- `chunkpipe_solver/builder.py`：处理 PP 分层、可选 IndexShare 归属、模块放置和 chunk 约束。
+- `chunkpipe_solver/builder.py`：处理 PP/VPP 分层（layout 字符串或均匀切分）、可选 IndexShare 归属、模块放置和 chunk 约束。
+- `chunkpipe_solver/layout.py`：解析 Megatron `pipeline-model-parallel-layout` 字符串为虚拟流水阶段。
 - `chunkpipe_solver/domain.py`：框架无关的 stage、约束、问题和结果对象。
 - `chunkpipe_solver/solvers/`：闭式、连续阈值、整数格点阈值和 DP 求解器。
 - `chunkpipe_solver/registry.py`：求解器注册与 `auto` 选择策略。
@@ -89,7 +90,7 @@ PYTHONPATH=. python3 -m chunkpipe_solver examples/glm5_2_pp8_n8.yaml
 | `model` | 可选的模型身份；使用 `static_graph` 时还需要加载器、模型 YAML、预期身份和静态覆盖值 |
 | `architecture` | 可选的注意力能力组合：`projection`、`core`、`indexer` |
 | `training` | pretrain、序列长度、精度等训练前配置 |
-| `parallel` | TP/PP/EP/ETP/CP/DP 及 PP decoder 边界 |
+| `parallel` | TP/PP/EP/ETP/CP/DP、VPP 及 PP/VPP decoder 边界或 layout 字符串 |
 | `execution_semantics` | DSA 后端、Indexer 与 top-k padding 语义 |
 | `workload_model` | 目标单位、系数来源、模块计入范围、路由先验 |
 | `chunking` | 固定 chunk 数、边界对齐和长度约束 |
@@ -97,6 +98,29 @@ PYTHONPATH=. python3 -m chunkpipe_solver examples/glm5_2_pp8_n8.yaml
 | `artifacts` | 输出边界与系数快照路径 |
 
 相对路径均以输入 YAML 所在目录为基准。LoongForge 静态示例见 `examples/glm5_2_pp8_n8.yaml` 和 `examples/deepseek_v3_pp8_n8.yaml`。
+
+### 流水线分层与 VPP（Virtual Pipeline Parallel）
+
+`parallel.pipeline_partition` 支持三种方式描述虚拟流水阶段（共 `pipeline_parallel * virtual_pipeline_parallel` 个）：
+
+1. **layout 字符串（推荐用于不均匀 / 交织切分）**：直接使用 Megatron `--pipeline-model-parallel-layout` 语法。
+
+   ```yaml
+   parallel:
+     pipeline_parallel: 8
+     virtual_pipeline_parallel: 2
+     pipeline_partition:
+       mode: layout
+       layout: "Etttt|ttt|(tttt|)*5tttt|(tttt|)*7ttmL"
+   ```
+
+   每个 `|` 分隔一个虚拟阶段，单字符含义：`E`=embedding、`t`=decoder 层、`m`=MTP 层、`L`=输出 logits/loss；`(group)*N` 表示把 `group` 重复 `N` 次。阶段按 Megatron 调度顺序（vpp-rank 为外层、pp-rank 为内层）编号，即扁平序号 `i` 对应 `pp_rank = i % PP`、`vpp_rank = i // PP`。embedding、MTP 和输出 logits 的阶段归属由 layout 直接给出，无需再写 `module_placement`；所有 `t` 的数量之和必须等于 `num_decoder_layers`。
+
+2. **默认 VPP 均匀切分**：`virtual_pipeline_parallel > 1` 但不给 layout 时，把 decoder 层均分为 `PP*VPP` 个连续组（`mode: uniform`，要求层数整除），或用 `mode: explicit` 显式给出长度为 `PP*VPP+1` 的 `decoder_layer_boundaries`。此时用 `module_placement`（使用虚拟阶段序号）声明 embedding/输出 logits/MTP 归属。
+
+3. **单一 PP 分层（VPP=1）**：与旧行为完全一致，`decoder_layer_boundaries` 长度为 `PP+1`，`module_placement` 使用 PP stage 序号。
+
+阶段命名：`VPP=1` 时保持 `stage_{pp_rank}`；`VPP>1` 时为 `stage_p{pp_rank}_v{vpp_rank}`。求解目标在虚拟阶段粒度上做 chunk-minimax，即 `minimize max_{chunk, 虚拟阶段} T(·)`，从而反映交织流水中单个流水步的瓶颈。
 
 ### 静态解析系数
 
@@ -248,7 +272,8 @@ register_attention_core("my_core", my_core)
 - 目标类型、单位和最终阈值；
 - 求解器名称及其适用域内的精确性声明；
 - 阈值 bracket 或算法附加信息；
-- 每个 chunk 的逐 stage 代价、活跃瓶颈和长度裁剪状态；
+- `pipeline` 块：`pipeline_parallel`、`virtual_pipeline_parallel`、layout 字符串，以及每个（虚拟）阶段的 `pp_rank`、`vpp_rank`、`decoder_range` 和模块归属；
+- 每个 chunk 的逐（虚拟）stage 代价、活跃瓶颈和长度裁剪状态；开启 VPP 时还额外给出按物理设备（pp_rank）聚合的 `device_costs` 与 `device_bottleneck`；
 - 总长度、对齐、长度限制与目标残差复算结果。
 
 `exact_on_configured_domain` 仅说明对当前配置的 minimax 问题及该求解器声明的计算域成立，不代表真实训练 makespan 全局最优。系数快照用于审计最终进入求解器的数值，而非记录训练实测。
@@ -267,6 +292,6 @@ python3 -m compileall -q chunkpipe_solver tests
 - 只支持 `training.phase: pretrain`，不建模激活重计算。
 - 当前目标是 chunk-stage 绝对负载 minimax，不是完整 flow-shop completion-time 优化。
 - 内置静态模型适配器目前只有 LoongForge；注意力 provider 已按 MHA/GQA/MLA、Dense/Sparse Core 和 Indexer 能力解耦，其他框架可注册适配器或直接使用预声明系数。
-- PP decoder 分层由输入显式给定或均匀生成；本工具不优化 PP 层边界。
+- PP/VPP decoder 分层由输入显式给定（`decoder_layer_boundaries` 或 `pipeline-model-parallel-layout`）或均匀生成；本工具不优化流水层边界。
 - 固定 chunk 数是 v1 契约；不规则合法边界集合或跨 chunk 历史约束需要新的状态空间求解器。
 - 解析 FLOPs 与 `equivalent_flops` 都是训练前模型；最终真实性仍取决于公式和先验是否匹配目标执行语义。

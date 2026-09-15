@@ -7,94 +7,233 @@ constraints:
   min_chunk_tokens: 4096
   max_chunk_tokens: 1048576
 stages:
-- name: stage_0
+- name: stage_p0_v0
   fixed: 0.0
-  linear: 28061466624.0
-  pair: 1835008.0
+  linear: 14014218240.0
+  pair: 917504.0
   routing: 0.0
   metadata:
     decoder_range:
     - 0
-    - 8
+    - 4
+    pp_rank: 0
+    vpp_rank: 0
     indexer_layers: 0
-    moe_layers: 5
-- name: stage_1
+    moe_layers: 1
+    modules:
+    - embedding
+- name: stage_p1_v0
   fixed: 0.0
-  linear: 24582684672.0
-  pair: 1605632.0
+  linear: 10535436288.0
+  pair: 688128.0
   routing: 0.0
   metadata:
     decoder_range:
-    - 8
+    - 4
+    - 7
+    pp_rank: 1
+    vpp_rank: 0
+    indexer_layers: 0
+    moe_layers: 3
+    modules: []
+- name: stage_p2_v0
+  fixed: 0.0
+  linear: 14047248384.0
+  pair: 917504.0
+  routing: 0.0
+  metadata:
+    decoder_range:
+    - 7
+    - 11
+    pp_rank: 2
+    vpp_rank: 0
+    indexer_layers: 0
+    moe_layers: 4
+    modules: []
+- name: stage_p3_v0
+  fixed: 0.0
+  linear: 14047248384.0
+  pair: 917504.0
+  routing: 0.0
+  metadata:
+    decoder_range:
+    - 11
     - 15
+    pp_rank: 3
+    vpp_rank: 0
     indexer_layers: 0
-    moe_layers: 7
-- name: stage_2
+    moe_layers: 4
+    modules: []
+- name: stage_p4_v0
   fixed: 0.0
-  linear: 28094496768.0
-  pair: 1835008.0
+  linear: 14047248384.0
+  pair: 917504.0
   routing: 0.0
   metadata:
     decoder_range:
     - 15
+    - 19
+    pp_rank: 4
+    vpp_rank: 0
+    indexer_layers: 0
+    moe_layers: 4
+    modules: []
+- name: stage_p5_v0
+  fixed: 0.0
+  linear: 14047248384.0
+  pair: 917504.0
+  routing: 0.0
+  metadata:
+    decoder_range:
+    - 19
     - 23
+    pp_rank: 5
+    vpp_rank: 0
     indexer_layers: 0
-    moe_layers: 8
-- name: stage_3
+    moe_layers: 4
+    modules: []
+- name: stage_p6_v0
   fixed: 0.0
-  linear: 28094496768.0
-  pair: 1835008.0
+  linear: 14047248384.0
+  pair: 917504.0
   routing: 0.0
   metadata:
     decoder_range:
     - 23
+    - 27
+    pp_rank: 6
+    vpp_rank: 0
+    indexer_layers: 0
+    moe_layers: 4
+    modules: []
+- name: stage_p7_v0
+  fixed: 0.0
+  linear: 14047248384.0
+  pair: 917504.0
+  routing: 0.0
+  metadata:
+    decoder_range:
+    - 27
     - 31
+    pp_rank: 7
+    vpp_rank: 0
     indexer_layers: 0
-    moe_layers: 8
-- name: stage_4
+    moe_layers: 4
+    modules: []
+- name: stage_p0_v1
   fixed: 0.0
-  linear: 28094496768.0
-  pair: 1835008.0
+  linear: 14047248384.0
+  pair: 917504.0
   routing: 0.0
   metadata:
     decoder_range:
     - 31
+    - 35
+    pp_rank: 0
+    vpp_rank: 1
+    indexer_layers: 0
+    moe_layers: 4
+    modules: []
+- name: stage_p1_v1
+  fixed: 0.0
+  linear: 14047248384.0
+  pair: 917504.0
+  routing: 0.0
+  metadata:
+    decoder_range:
+    - 35
     - 39
+    pp_rank: 1
+    vpp_rank: 1
     indexer_layers: 0
-    moe_layers: 8
-- name: stage_5
+    moe_layers: 4
+    modules: []
+- name: stage_p2_v1
   fixed: 0.0
-  linear: 28094496768.0
-  pair: 1835008.0
+  linear: 14047248384.0
+  pair: 917504.0
   routing: 0.0
   metadata:
     decoder_range:
     - 39
-    - 47
+    - 43
+    pp_rank: 2
+    vpp_rank: 1
     indexer_layers: 0
-    moe_layers: 8
-- name: stage_6
+    moe_layers: 4
+    modules: []
+- name: stage_p3_v1
   fixed: 0.0
-  linear: 28094496768.0
-  pair: 1835008.0
+  linear: 14047248384.0
+  pair: 917504.0
+  routing: 0.0
+  metadata:
+    decoder_range:
+    - 43
+    - 47
+    pp_rank: 3
+    vpp_rank: 1
+    indexer_layers: 0
+    moe_layers: 4
+    modules: []
+- name: stage_p4_v1
+  fixed: 0.0
+  linear: 14047248384.0
+  pair: 917504.0
   routing: 0.0
   metadata:
     decoder_range:
     - 47
-    - 55
+    - 51
+    pp_rank: 4
+    vpp_rank: 1
     indexer_layers: 0
-    moe_layers: 8
-- name: stage_7
+    moe_layers: 4
+    modules: []
+- name: stage_p5_v1
   fixed: 0.0
-  linear: 36385456128.0
-  pair: 1376256.0
+  linear: 14047248384.0
+  pair: 917504.0
+  routing: 0.0
+  metadata:
+    decoder_range:
+    - 51
+    - 55
+    pp_rank: 5
+    vpp_rank: 1
+    indexer_layers: 0
+    moe_layers: 4
+    modules: []
+- name: stage_p6_v1
+  fixed: 0.0
+  linear: 14047248384.0
+  pair: 917504.0
   routing: 0.0
   metadata:
     decoder_range:
     - 55
+    - 59
+    pp_rank: 6
+    vpp_rank: 1
+    indexer_layers: 0
+    moe_layers: 4
+    modules: []
+- name: stage_p7_v1
+  fixed: 0.0
+  linear: 22338207744.0
+  pair: 458752.0
+  routing: 0.0
+  metadata:
+    decoder_range:
+    - 59
     - 61
+    pp_rank: 7
+    vpp_rank: 1
     indexer_layers: 0
-    moe_layers: 6
+    moe_layers: 2
+    modules:
+    - mtp x1
+    - output_logits
     stage_module_linear: 15314583552.0
 metadata:
   model_source: /Users/zhanglingyun/Desktop/long_context_pipe/code/chunkpipe_nonuniform/LoongForge/configs/models/deepseek3/deepseek_v3.yaml
@@ -108,15 +247,159 @@ metadata:
     effective_topk: 0.0
   pipeline_decoder_boundaries:
   - 0
-  - 8
+  - 4
+  - 7
+  - 11
   - 15
+  - 19
   - 23
+  - 27
   - 31
+  - 35
   - 39
+  - 43
   - 47
+  - 51
   - 55
+  - 59
   - 61
   attention_capabilities:
     projection: mla
     core: dense
     indexer: none
+  pipeline:
+    pipeline_parallel: 8
+    virtual_pipeline_parallel: 2
+    layout: Etttt|ttt|(tttt|)*5tttt|(tttt|)*7ttmL
+    stages:
+    - name: stage_p0_v0
+      pp_rank: 0
+      vpp_rank: 0
+      decoder_range:
+      - 0
+      - 4
+      num_decoder_layers: 4
+      modules:
+      - embedding
+    - name: stage_p1_v0
+      pp_rank: 1
+      vpp_rank: 0
+      decoder_range:
+      - 4
+      - 7
+      num_decoder_layers: 3
+      modules: []
+    - name: stage_p2_v0
+      pp_rank: 2
+      vpp_rank: 0
+      decoder_range:
+      - 7
+      - 11
+      num_decoder_layers: 4
+      modules: []
+    - name: stage_p3_v0
+      pp_rank: 3
+      vpp_rank: 0
+      decoder_range:
+      - 11
+      - 15
+      num_decoder_layers: 4
+      modules: []
+    - name: stage_p4_v0
+      pp_rank: 4
+      vpp_rank: 0
+      decoder_range:
+      - 15
+      - 19
+      num_decoder_layers: 4
+      modules: []
+    - name: stage_p5_v0
+      pp_rank: 5
+      vpp_rank: 0
+      decoder_range:
+      - 19
+      - 23
+      num_decoder_layers: 4
+      modules: []
+    - name: stage_p6_v0
+      pp_rank: 6
+      vpp_rank: 0
+      decoder_range:
+      - 23
+      - 27
+      num_decoder_layers: 4
+      modules: []
+    - name: stage_p7_v0
+      pp_rank: 7
+      vpp_rank: 0
+      decoder_range:
+      - 27
+      - 31
+      num_decoder_layers: 4
+      modules: []
+    - name: stage_p0_v1
+      pp_rank: 0
+      vpp_rank: 1
+      decoder_range:
+      - 31
+      - 35
+      num_decoder_layers: 4
+      modules: []
+    - name: stage_p1_v1
+      pp_rank: 1
+      vpp_rank: 1
+      decoder_range:
+      - 35
+      - 39
+      num_decoder_layers: 4
+      modules: []
+    - name: stage_p2_v1
+      pp_rank: 2
+      vpp_rank: 1
+      decoder_range:
+      - 39
+      - 43
+      num_decoder_layers: 4
+      modules: []
+    - name: stage_p3_v1
+      pp_rank: 3
+      vpp_rank: 1
+      decoder_range:
+      - 43
+      - 47
+      num_decoder_layers: 4
+      modules: []
+    - name: stage_p4_v1
+      pp_rank: 4
+      vpp_rank: 1
+      decoder_range:
+      - 47
+      - 51
+      num_decoder_layers: 4
+      modules: []
+    - name: stage_p5_v1
+      pp_rank: 5
+      vpp_rank: 1
+      decoder_range:
+      - 51
+      - 55
+      num_decoder_layers: 4
+      modules: []
+    - name: stage_p6_v1
+      pp_rank: 6
+      vpp_rank: 1
+      decoder_range:
+      - 55
+      - 59
+      num_decoder_layers: 4
+      modules: []
+    - name: stage_p7_v1
+      pp_rank: 7
+      vpp_rank: 1
+      decoder_range:
+      - 59
+      - 61
+      num_decoder_layers: 2
+      modules:
+      - mtp x1
+      - output_logits

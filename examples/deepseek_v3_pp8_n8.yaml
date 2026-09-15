@@ -51,13 +51,13 @@ parallel:
   data_parallel: 1
   sequence_parallel: true
   pipeline_partition:
-    mode: explicit
-    # 8 个 stage 的 decoder 层数依次为 8、7、8、8、8、8、8、6。
-    decoder_layer_boundaries: [0, 8, 15, 23, 31, 39, 47, 55, 61]
-    module_placement:
-      embedding_stage: 0
-      output_logits_stage: 7
-      mtp_stage: 7
+    # 使用 Megatron pipeline-model-parallel-layout 字符串描述 PP=8、VPP=2 的
+    # 16 个虚拟流水阶段；E=embedding，t=decoder 层，m=MTP，L=输出 logits/loss。
+    # 每个 "|" 分隔一个虚拟阶段，(tttt|)*5 表示重复 5 次。
+    mode: layout
+    layout: "Etttt|ttt|(tttt|)*5tttt|(tttt|)*7ttmL"
+    # 说明：layout 已经隐含 embedding / MTP / 输出 logits 的阶段归属，
+    # 因此不再需要 module_placement；层数总和必须等于 num_decoder_layers=61。
 
 # 注意力执行语义；这里只记录静态建模口径，不启动实际训练 kernel。
 execution_semantics:
