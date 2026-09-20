@@ -208,7 +208,7 @@ chunks:
     stage_p4_v1: 6.488662868597146e+16
     stage_p5_v1: 6.488662868597146e+16
     stage_p6_v1: 6.488662868597146e+16
-    stage_p7_v1: 3.79732266886103e+16
+    stage_p7_v1: 5.292681065398272e+16
   min_clipped: false
   max_clipped: false
   device_costs:
@@ -219,7 +219,7 @@ chunks:
     device_4: 1.2977325737194291e+17
     device_5: 1.2977325737194291e+17
     device_6: 1.2977325737194291e+17
-    device_7: 1.0285985537458176e+17
+    device_7: 1.1781343933995418e+17
   device_bottleneck: 1.2977325737194291e+17
 - index: 1
   start: 361088
@@ -256,7 +256,7 @@ chunks:
     stage_p4_v1: 6.492898568699904e+16
     stage_p5_v1: 6.492898568699904e+16
     stage_p6_v1: 6.492898568699904e+16
-    stage_p7_v1: 3.485013741089587e+16
+    stage_p7_v1: 5.053532779157914e+16
   min_clipped: false
   max_clipped: false
   device_costs:
@@ -267,7 +267,7 @@ chunks:
     device_4: 1.2985797137399808e+17
     device_5: 1.2985797137399808e+17
     device_6: 1.2985797137399808e+17
-    device_7: 9.977912309789491e+16
+    device_7: 1.1546431347857818e+17
   device_bottleneck: 1.2985797137399808e+17
 - index: 2
   start: 516864
@@ -304,7 +304,7 @@ chunks:
     stage_p4_v1: 6.493074913178419e+16
     stage_p5_v1: 6.493074913178419e+16
     stage_p6_v1: 6.493074913178419e+16
-    stage_p7_v1: 3.42962636587008e+16
+    stage_p7_v1: 5.010910678194586e+16
   min_clipped: false
   max_clipped: false
   device_costs:
@@ -315,7 +315,7 @@ chunks:
     device_4: 1.2986149826356838e+17
     device_5: 1.2986149826356838e+17
     device_6: 1.2986149826356838e+17
-    device_7: 9.9227012790485e+16
+    device_7: 1.1503985591373005e+17
   device_bottleneck: 1.2986149826356838e+17
 - index: 3
   start: 636416
@@ -352,7 +352,7 @@ chunks:
     stage_p4_v1: 6.489159006106419e+16
     stage_p5_v1: 6.489159006106419e+16
     stage_p6_v1: 6.489159006106419e+16
-    stage_p7_v1: 3.398852491922637e+16
+    stage_p7_v1: 4.985765653118976e+16
   min_clipped: false
   max_clipped: false
   device_costs:
@@ -363,7 +363,7 @@ chunks:
     device_4: 1.2978318012212838e+17
     device_5: 1.2978318012212838e+17
     device_6: 1.2978318012212838e+17
-    device_7: 9.888011498029056e+16
+    device_7: 1.1474924659225395e+17
   device_bottleneck: 1.2978318012212838e+17
 - index: 4
   start: 737152
@@ -400,7 +400,7 @@ chunks:
     stage_p4_v1: 6.484978712759501e+16
     stage_p5_v1: 6.484978712759501e+16
     stage_p6_v1: 6.484978712759501e+16
-    stage_p7_v1: 3.378335838319411e+16
+    stage_p7_v1: 4.968429338492928e+16
   min_clipped: false
   max_clipped: false
   device_costs:
@@ -411,7 +411,7 @@ chunks:
     device_4: 1.2969957425519002e+17
     device_5: 1.2969957425519002e+17
     device_6: 1.2969957425519002e+17
-    device_7: 9.863314551078912e+16
+    device_7: 1.1453408051252429e+17
   device_bottleneck: 1.2969957425519002e+17
 - index: 5
   start: 825856
@@ -448,7 +448,7 @@ chunks:
     stage_p4_v1: 6.489431870747443e+16
     stage_p5_v1: 6.489431870747443e+16
     stage_p6_v1: 6.489431870747443e+16
-    stage_p7_v1: 3.367624657128653e+16
+    stage_p7_v1: 4.961798225657856e+16
   min_clipped: false
   max_clipped: false
   device_costs:
@@ -459,7 +459,7 @@ chunks:
     device_4: 1.2978863741494886e+17
     device_5: 1.2978863741494886e+17
     device_6: 1.2978863741494886e+17
-    device_7: 9.857056527876096e+16
+    device_7: 1.14512300964053e+17
   device_bottleneck: 1.2978863741494886e+17
 - index: 6
   start: 906112
@@ -496,7 +496,7 @@ chunks:
     stage_p4_v1: 6.482401387610112e+16
     stage_p5_v1: 6.482401387610112e+16
     stage_p6_v1: 6.482401387610112e+16
-    stage_p7_v1: 3.3541120554172416e+16
+    stage_p7_v1: 4.948820514098381e+16
   min_clipped: false
   max_clipped: false
   device_costs:
@@ -507,7 +507,7 @@ chunks:
     device_4: 1.2964802775220224e+17
     device_5: 1.2964802775220224e+17
     device_6: 1.2964802775220224e+17
-    device_7: 9.836513443027354e+16
+    device_7: 1.1431221901708493e+17
   device_bottleneck: 1.2964802775220224e+17
 - index: 7
   start: 979840
@@ -544,7 +544,7 @@ chunks:
     stage_p4_v1: 6.492717354634445e+16
     stage_p5_v1: 6.492717354634445e+16
     stage_p6_v1: 6.492717354634445e+16
-    stage_p7_v1: 3.3516249988202496e+16
+    stage_p7_v1: 4.950665545855795e+16
   min_clipped: false
   max_clipped: false
   device_costs:
@@ -555,5 +555,5 @@ chunks:
     device_4: 1.298543470926889e+17
     device_5: 1.298543470926889e+17
     device_6: 1.298543470926889e+17
-    device_7: 9.844342353454694e+16
+    device_7: 1.144338290049024e+17
   device_bottleneck: 1.298543470926889e+17
