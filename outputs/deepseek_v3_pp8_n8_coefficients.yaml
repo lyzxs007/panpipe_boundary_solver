@@ -221,7 +221,7 @@ stages:
 - name: stage_p7_v1
   fixed: 0.0
   linear: 22338207744.0
-  pair: 458752.0
+  pair: 688128.0
   routing: 0.0
   metadata:
     decoder_range:
@@ -235,6 +235,8 @@ stages:
     - mtp x1
     - output_logits
     stage_module_linear: 15314583552.0
+    stage_mtp_linear: 4128374784.0
+    stage_mtp_pair: 229376.0
 metadata:
   model_source: /Users/zhanglingyun/Desktop/long_context_pipe/code/chunkpipe_nonuniform/LoongForge/configs/models/deepseek3/deepseek_v3.yaml
   objective_unit: flops

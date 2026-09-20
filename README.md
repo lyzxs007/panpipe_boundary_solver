@@ -128,6 +128,12 @@ PYTHONPATH=. python3 -m chunkpipe_solver examples/glm5_2_pp8_n8.yaml
 
 MoE 系统偏斜当前只支持 `uniform`。采样波动可禁用，或使用配置中给定置信度/相关因子的解析先验生成 `Delta_p`。
 
+MoE 层分布来自模型配置本身，不做猜测：`moe_layer_freq` 支持逐层 0/1 列表、`[0]*k+[1]*n` 表达式（含 LoongForge 的 `${moe_freq:"..."}` 包装）以及整数频率。整数 `f` 按 Megatron/DeepSeek 语义解释为“层号满足 `i % f == 0` 且 `i >= first_k_dense_replace`”，不是“从 `first_k_dense_replace` 起全为 MoE”。无法解析、长度与 `num_layers` 不符，或声明了 `num_experts` 却既无 `moe_layer_freq` 也无 `first_k_dense_replace` 时直接报错。
+
+### MTP 层的计入方式
+
+只有当（虚拟）阶段实际放置了 MTP 层且 `accounting.include_mtp: true` 时才计入 MTP 代价；没有 MTP 的配置和阶段完全不受影响。计入时，MTP block 按“一个 decoder 层 + MTP 专有拼接投影（`12*hidden^2`）”记账，因此它同时贡献 `linear`、位置相关的 `pair` 和（MoE 时的）`routing`，而不是只加线性项。两个结构性假设写在 `_mtp_block_cost` 的 docstring 中：FFN 类型跟随最后一个 decoder 层；架构存在 Indexer 时 MTP block 自己拥有 Indexer，因为它在自己的偏移位置上做注意力，无法复用 decoder 栈通过 IndexShare 算出的索引。
+
 ### 预声明 stage 系数
 
 `coefficient_source: predeclared`（兼容旧名称 `predeclared_override`）直接读取每个 stage 的 `fixed/linear/pair/routing`。该路径不要求模型加载器、模型 YAML 或 LoongForge 字段，适合复现实验、文档反推或接入其他解析模型；stage 数必须与 PP 一致。

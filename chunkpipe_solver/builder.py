@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import re
 from typing import Any
 
 from .adapters import create_model_adapter
@@ -12,6 +13,11 @@ from .layout import VirtualStage, build_virtual_stages_from_layout
 
 
 _PREDECLARED_SOURCES = {"predeclared", "predeclared_override"}
+
+# ``${moe_freq:"[0]*3+[1]*75"}`` -> ``[0]*3+[1]*75``
+_MOE_TEMPLATE_RE = re.compile(r"^\$\{[^:{}]*:\s*[\"']?(.*?)[\"']?\s*\}$", re.DOTALL)
+# ``[0]*3`` or ``[0,1]`` -> (values, repeat)
+_MOE_TERM_RE = re.compile(r"^\[([\d\s,]*)\](?:\s*\*\s*(\d+))?$")
 
 
 def build_static_problem(config: InputConfig) -> WorkloadProblem:
@@ -309,33 +315,82 @@ def _build_stages(
                 "modules": vstage.module_labels(),
             },
         ))
-    _add_stage_modules(stages, virtual_stages, model, workload, coefficients)
+    _add_stage_modules(
+        stages, virtual_stages, model, workload, coefficients, moe_pattern, has_indexer,
+    )
     return stages
 
 
 def _moe_pattern(model: dict[str, Any]) -> list[bool]:
+    """Per-decoder-layer MoE flags, read from the model config rather than guessed."""
     layers = int(model["num_layers"])
     if int(model.get("num_experts", 0)) <= 0:
         return [False] * layers
-    pattern = model.get("moe_layer_freq")
-    if isinstance(pattern, list):
-        if len(pattern) != layers:
-            raise ConfigError("moe_layer_freq list length must equal num_layers")
-        return [bool(value) for value in pattern]
-    if isinstance(pattern, str) and pattern.startswith("${"):
-        dense = int(model.get("first_k_dense_replace", 3))
-        return [index >= dense for index in range(layers)]
-    if isinstance(pattern, int):
-        dense = int(model.get("first_k_dense_replace", 0))
-        return [pattern > 0 and index >= dense for index in range(layers)]
-    dense = int(model.get("first_k_dense_replace", 3))
-    return [index >= dense for index in range(layers)]
+    declared = model.get("moe_layer_freq")
+    if isinstance(declared, list):
+        flags = [bool(value) for value in declared]
+    elif isinstance(declared, str):
+        flags = _expand_moe_layer_freq(declared)
+    elif isinstance(declared, int) and not isinstance(declared, bool):
+        flags = _periodic_moe_pattern(model, layers, declared)
+    elif declared is None:
+        if "first_k_dense_replace" not in model:
+            raise ConfigError(
+                "the model declares num_experts but neither moe_layer_freq nor "
+                "first_k_dense_replace; the dense prefix cannot be inferred"
+            )
+        flags = _periodic_moe_pattern(model, layers, 1)
+    else:
+        raise ConfigError(f"unsupported moe_layer_freq value: {declared!r}")
+    if len(flags) != layers:
+        raise ConfigError(
+            f"moe_layer_freq describes {len(flags)} layers, but the model has {layers}"
+        )
+    return flags
+
+
+def _expand_moe_layer_freq(declared: str) -> list[bool]:
+    """Expand a ``[0]*3+[1]*75`` pattern, including a ``${resolver:"..."}`` wrapper.
+
+    LoongForge model YAML stores the authoritative per-layer pattern inside an
+    OmegaConf interpolation, so it is parsed here instead of being re-derived
+    from ``first_k_dense_replace``.
+    """
+    text = declared.strip()
+    wrapper = _MOE_TEMPLATE_RE.match(text)
+    if wrapper:
+        text = wrapper.group(1).strip()
+    flags: list[bool] = []
+    for term in text.split("+"):
+        parsed = _MOE_TERM_RE.match(term.strip())
+        if not parsed:
+            raise ConfigError(
+                f"cannot read moe_layer_freq {declared!r}; declare an explicit per-layer "
+                "list, an integer frequency, or a [0]*k+[1]*n expression"
+            )
+        values = [bool(int(item)) for item in parsed.group(1).split(",") if item.strip()]
+        flags.extend(values * int(parsed.group(2) or 1))
+    if not flags:
+        raise ConfigError(f"moe_layer_freq {declared!r} expands to an empty pattern")
+    return flags
+
+
+def _periodic_moe_pattern(model: dict[str, Any], layers: int, frequency: int) -> list[bool]:
+    """Megatron / DeepSeek integer frequency: layer ``i`` is MoE iff ``i % f == 0``."""
+    if frequency <= 0:
+        raise ConfigError("moe_layer_freq must be a positive integer frequency")
+    dense = int(model.get("first_k_dense_replace", 0))
+    if not 0 <= dense <= layers:
+        raise ConfigError("first_k_dense_replace must lie within [0, num_layers]")
+    return [index >= dense and index % frequency == 0 for index in range(layers)]
 
 
 def _add_stage_modules(
     stages: list[StageCost], virtual_stages: list[VirtualStage],
     model: dict[str, Any], workload: dict[str, Any], coefficients: LayerCoefficients,
+    moe_pattern: list[bool], has_indexer: bool,
 ) -> None:
+    """Fold output-logits and MTP work into the stages that own those modules."""
     accounting = workload.get("accounting", {})
     include_logits = bool(accounting.get("include_output_logits", False))
     include_mtp = bool(accounting.get("include_mtp", False))
@@ -346,21 +401,64 @@ def _add_stage_modules(
     total_mtp = int(model.get("mtp_num_layers", 0)) or sum(
         vstage.mtp_layers for vstage in virtual_stages
     )
-    extras: dict[int, float] = {}
-    for vstage in virtual_stages:
-        extra = 0.0
+    for position, vstage in enumerate(virtual_stages):
+        linear = pair = routing = 0.0
+        audit: dict[str, float] = {}
         if include_logits and vstage.loss:
-            extra += 6 * hidden * vocab * (total_mtp + 1)
+            linear += 6 * hidden * vocab * (total_mtp + 1)
+        # Stages without MTP blocks are left untouched; MTP is never assumed.
         if include_mtp and vstage.mtp_layers:
-            extra += vstage.mtp_layers * (coefficients.moe_owner_linear + 12 * hidden ** 2)
-        if extra:
-            extras[vstage.index] = extras.get(vstage.index, 0.0) + extra
-    for stage_index, extra in extras.items():
-        old = stages[stage_index]
-        stages[stage_index] = StageCost(
-            name=old.name, fixed=old.fixed, linear=old.linear + extra, pair=old.pair,
-            routing=old.routing, metadata={**old.metadata, "stage_module_linear": extra},
+            block_linear, block_pair, block_routing = _mtp_block_cost(
+                vstage.mtp_layers, hidden, coefficients, moe_pattern, has_indexer
+            )
+            linear += block_linear
+            pair += block_pair
+            routing += block_routing
+            audit["stage_mtp_linear"] = block_linear
+            audit["stage_mtp_pair"] = block_pair
+        if not (linear or pair or routing):
+            continue
+        old = stages[position]
+        stages[position] = StageCost(
+            name=old.name, fixed=old.fixed, linear=old.linear + linear,
+            pair=old.pair + pair, routing=old.routing + routing,
+            metadata={**old.metadata, "stage_module_linear": linear, **audit},
         )
+
+
+def _mtp_block_cost(
+    count: int, hidden: int, coefficients: LayerCoefficients,
+    moe_pattern: list[bool], has_indexer: bool,
+) -> tuple[float, float, float]:
+    """Interval cost of ``count`` MTP blocks as ``(linear, pair, routing)``.
+
+    An MTP block is a decoder layer plus the MTP-specific projection of the
+    concatenated previous hidden state and next embedding, so it carries the same
+    position-dependent ``pair`` term as any other layer. Two structural
+    assumptions are made explicit here:
+
+    - the FFN type follows the last decoder layer, which an MTP block mirrors;
+    - the block owns an indexer whenever the architecture has one, because it
+      attends over its own shifted positions and cannot reuse an IndexShare
+      index computed by the decoder stack.
+    """
+    is_moe = bool(moe_pattern and moe_pattern[-1])
+    if is_moe:
+        layer_linear = (
+            coefficients.moe_owner_linear if has_indexer else coefficients.moe_skip_linear
+        )
+        routing = coefficients.moe_routing_delta
+    else:
+        layer_linear = (
+            coefficients.dense_owner_linear if has_indexer else coefficients.dense_linear
+        )
+        routing = 0.0
+    pair = coefficients.core_pair + (coefficients.owner_pair if has_indexer else 0.0)
+    return (
+        count * (layer_linear + 12 * hidden ** 2),
+        count * pair,
+        count * routing,
+    )
 
 
 def _padded_vocab(model: dict[str, Any]) -> int:
