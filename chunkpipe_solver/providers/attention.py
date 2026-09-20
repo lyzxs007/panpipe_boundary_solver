@@ -37,6 +37,12 @@ class AttentionTerms:
     owner_pair: float = 0.0
     sparse_linear: float = 0.0
     core_pair: float = 0.0
+    # Forward-only contributions, exact FLOPs of running the forward pass once
+    # more (what recomputation adds). ``index_projection`` and ``owner_pair`` are
+    # already forward-only, so they have no separate forward companion.
+    projection_linear_forward: float = 0.0
+    sparse_linear_forward: float = 0.0
+    core_pair_forward: float = 0.0
     metadata: dict[str, Any] | None = None
 
 
@@ -113,7 +119,11 @@ def _mla(ctx: AttentionContext) -> AttentionTerms:
         + ctx.heads * ctx.value_dim * ctx.kv_lora_rank
         + ctx.heads * ctx.value_dim * ctx.hidden_size
     )
-    return AttentionTerms(projection_linear=3 * forward, metadata={"mla": float(3 * forward)})
+    return AttentionTerms(
+        projection_linear=3 * forward,
+        projection_linear_forward=forward,
+        metadata={"mla": float(3 * forward), "mla_forward": float(forward)},
+    )
 
 
 def _mha(ctx: AttentionContext) -> AttentionTerms:
@@ -121,8 +131,13 @@ def _mha(ctx: AttentionContext) -> AttentionTerms:
     q = ctx.heads * ctx.qk_head_dim
     k = ctx.heads * ctx.qk_head_dim
     v = ctx.heads * ctx.value_dim
-    projection = 3 * 2 * ctx.hidden_size * (q + k + v)
-    return AttentionTerms(projection_linear=projection, metadata={"mha": float(projection)})
+    forward = 2 * ctx.hidden_size * (q + k + v)
+    projection = 3 * forward
+    return AttentionTerms(
+        projection_linear=projection,
+        projection_linear_forward=forward,
+        metadata={"mha": float(projection), "mha_forward": float(forward)},
+    )
 
 
 def _gqa(ctx: AttentionContext) -> AttentionTerms:
@@ -131,14 +146,26 @@ def _gqa(ctx: AttentionContext) -> AttentionTerms:
     q = ctx.heads * ctx.qk_head_dim
     k = groups * ctx.qk_head_dim
     v = groups * ctx.value_dim
-    projection = 3 * 2 * ctx.hidden_size * (q + k + v)
-    return AttentionTerms(projection_linear=projection, metadata={"gqa": float(projection)})
+    forward = 2 * ctx.hidden_size * (q + k + v)
+    projection = 3 * forward
+    return AttentionTerms(
+        projection_linear=projection,
+        projection_linear_forward=forward,
+        metadata={"gqa": float(projection), "gqa_forward": float(forward)},
+    )
 
 
 def _dense(ctx: AttentionContext) -> AttentionTerms:
     _require_positive_context(ctx, "dense attention", "qk_head_dim", "value_dim")
-    pair = 3.5 * 2 * ctx.heads * (ctx.qk_head_dim + ctx.value_dim)
-    return AttentionTerms(core_pair=pair, metadata={"dense_attention_pair": float(pair)})
+    # Forward attention core is two GEMMs per query: score (QK^T, 2*qk_head_dim)
+    # and context (PV, 2*value_dim). The merged ``core_pair`` charges fwd+bwd.
+    forward_pair = 2 * ctx.heads * (ctx.qk_head_dim + ctx.value_dim)
+    pair = 3.5 * forward_pair
+    return AttentionTerms(
+        core_pair=pair,
+        core_pair_forward=forward_pair,
+        metadata={"dense_attention_pair": float(pair), "dense_attention_pair_forward": float(forward_pair)},
+    )
 
 
 def _sparse_topk(ctx: AttentionContext) -> AttentionTerms:
@@ -151,11 +178,18 @@ def _sparse_topk(ctx: AttentionContext) -> AttentionTerms:
     else:
         _require_positive_context(ctx, "head-based sparse top-k attention", "qk_head_dim", "value_dim")
         key_value_width = ctx.query_groups * (ctx.qk_head_dim + ctx.value_dim)
-    sparse_pair = 3.5 * 2 * max(ctx.heads, 128) * key_value_width
+    # Forward per selected KV is score + context, two GEMMs of ``key_value_width``.
+    forward_pair = 2 * max(ctx.heads, 128) * key_value_width
+    sparse_pair = 3.5 * forward_pair
     effective_topk = math.ceil(ctx.index_topk / ctx.topk_alignment) * ctx.topk_alignment
     return AttentionTerms(
         sparse_linear=sparse_pair * effective_topk,
-        metadata={"sparse_attention": float(sparse_pair * effective_topk), "effective_topk": float(effective_topk)},
+        sparse_linear_forward=forward_pair * effective_topk,
+        metadata={
+            "sparse_attention": float(sparse_pair * effective_topk),
+            "sparse_attention_forward": float(forward_pair * effective_topk),
+            "effective_topk": float(effective_topk),
+        },
     )
 
 
@@ -187,6 +221,9 @@ def _combine(*terms: AttentionTerms) -> AttentionTerms:
         owner_pair=sum(term.owner_pair for term in terms),
         sparse_linear=sum(term.sparse_linear for term in terms),
         core_pair=sum(term.core_pair for term in terms),
+        projection_linear_forward=sum(term.projection_linear_forward for term in terms),
+        sparse_linear_forward=sum(term.sparse_linear_forward for term in terms),
+        core_pair_forward=sum(term.core_pair_forward for term in terms),
         metadata=metadata,
     )
 

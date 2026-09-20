@@ -38,7 +38,10 @@ training:
   sequence_length: 1048576
   micro_batch_size: 1
   precision: bf16
-  activation_recomputation: false
+  # 激活重计算策略：保留最后 keep_activations_chunks 个 chunk 的激活，
+  # 前 chunk_count - keep_activations_chunks 个 chunk 在反向时重跑一次前向。
+  # 设为 0 表示全部 chunk 都重算（本例即"全部 chunk 重计算"）。
+  keep_activations_chunks: 0
 
 # 分布式并行配置。
 parallel:
@@ -77,7 +80,6 @@ workload_model:
     # 本例只计入 decoder block，不计 output logits 和 MTP 附加模块。
     include_output_logits: true
     include_mtp: true
-    activation_recomputation: false
   moe_routing:
     systematic_skew:
       mode: uniform

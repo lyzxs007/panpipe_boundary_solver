@@ -26,6 +26,13 @@ model:
     # 词表输出投影使用的 tensor parallel 度数。
     tensor_parallel_for_vocab: 8
 
+# 模型家族与注意力结构正交声明：GLM-5.2 使用 MLA 投影、DSA 稀疏核心，并带 Indexer。
+architecture:
+  attention:
+    projection: mla
+    core: sparse_topk
+    indexer: dsa_indexer
+
 # 训练任务配置。
 training:
   # 训练阶段；当前解析模型只支持预训练。
@@ -36,8 +43,10 @@ training:
   micro_batch_size: 1
   # 训练计算精度；该字段用于记录训练配置和建模口径。
   precision: bf16
-  # 是否启用激活重计算；当前 workload 模型不支持，必须为 false。
-  activation_recomputation: false
+  # 激活重计算策略：保留最后 keep_activations_chunks 个 chunk 的激活，
+  # 前 chunk_count - keep_activations_chunks 个 chunk 在反向时重跑一次前向。
+  # 设为 0 表示全部 chunk 都重算（本例即"全部 chunk 重计算"）。
+  keep_activations_chunks: 8
 
 # 分布式并行配置。
 parallel:
@@ -105,8 +114,6 @@ workload_model:
     include_output_logits: true
     # 是否将 MTP 的理论代价计入对应 stage。
     include_mtp: true
-    # 是否计入激活重计算代价；当前模型不支持，必须为 false。
-    activation_recomputation: false
   # MoE 路由负载不均衡配置。
   moe_routing:
     # 系统性路由偏斜模型。

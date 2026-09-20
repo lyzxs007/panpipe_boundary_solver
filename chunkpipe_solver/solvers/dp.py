@@ -41,7 +41,7 @@ class MinimaxDPSolver(BoundarySolver):
                 low = max(min_end, start + q_min)
                 high = min(max_end, start + q_max)
                 for end in range(low, high + 1):
-                    candidate = max(previous_cost, problem.edge_cost(start * a, end * a))
+                    candidate = max(previous_cost, problem.edge_cost(start * a, end * a, used - 1))
                     if candidate < current.get(end, math.inf):
                         current[end] = candidate
                         parents[used][end] = start

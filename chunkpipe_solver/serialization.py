@@ -10,7 +10,7 @@ from .domain import SolveResult, WorkloadProblem
 
 def problem_snapshot(problem: WorkloadProblem) -> dict[str, Any]:
     c = problem.constraints
-    return {
+    snapshot = {
         "schema_version": "chunkpipe-coefficients/v1",
         "sequence_length": c.sequence_length,
         "chunk_count": c.chunk_count,
@@ -27,12 +27,21 @@ def problem_snapshot(problem: WorkloadProblem) -> dict[str, Any]:
                 "linear": stage.linear,
                 "pair": stage.pair,
                 "routing": stage.routing,
+                "forward_linear": stage.forward_linear,
+                "forward_pair": stage.forward_pair,
+                "forward_routing": stage.forward_routing,
                 "metadata": stage.metadata,
             }
             for stage in problem.stages
         ],
         "metadata": problem.metadata,
     }
+    if problem.recompute is not None:
+        snapshot["recompute"] = {
+            "keep_activations_chunks": problem.recompute.keep_activations_chunks,
+            "recompute_chunk_count": c.chunk_count - problem.recompute.keep_activations_chunks,
+        }
+    return snapshot
 
 
 def solution_document(
@@ -65,6 +74,11 @@ def solution_document(
     }
     if pipeline is not None:
         document["pipeline"] = pipeline
+    if problem.recompute is not None:
+        document["recompute"] = {
+            "keep_activations_chunks": problem.recompute.keep_activations_chunks,
+            "recompute_chunk_count": c.chunk_count - problem.recompute.keep_activations_chunks,
+        }
     document["chunks"] = chunks
     return document
 

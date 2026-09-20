@@ -44,7 +44,8 @@ def verify_result(problem: WorkloadProblem, result: SolveResult) -> dict[str, An
             start % c.alignment != 0 or end % c.alignment != 0
         ):
             errors.append(f"chunk {index} violates alignment")
-        costs = {stage.name: stage.cost(start, end) for stage in problem.stages}
+        recompute = problem._recompute(index)
+        costs = {stage.name: stage.cost(start, end, recompute) for stage in problem.stages}
         if any(not math.isfinite(value) for value in costs.values()):
             errors.append(f"chunk {index} has a non-finite stage cost")
         bottleneck = max(costs.values())
@@ -55,8 +56,9 @@ def verify_result(problem: WorkloadProblem, result: SolveResult) -> dict[str, An
             "start": start,
             "end": end,
             "length": length,
+            "recompute": recompute,
             "bottleneck": bottleneck,
-            "active_stages": problem.active_stages(start, end),
+            "active_stages": problem.active_stages(start, end, index=index),
             "stage_costs": costs,
             "min_clipped": abs(length - c.min_chunk_tokens) <= 1e-7,
             "max_clipped": abs(length - c.max_chunk_tokens) <= 1e-7,

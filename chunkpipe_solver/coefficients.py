@@ -19,6 +19,14 @@ class LayerCoefficients:
     moe_routing_delta: float
     terms: dict[str, float]
     attention_capabilities: dict[str, str]
+    # Forward-only companions of the merged (forward+backward) terms above.
+    dense_linear_forward: float = 0.0
+    dense_owner_linear_forward: float = 0.0
+    moe_owner_linear_forward: float = 0.0
+    moe_skip_linear_forward: float = 0.0
+    owner_pair_forward: float = 0.0
+    core_pair_forward: float = 0.0
+    moe_routing_delta_forward: float = 0.0
 
 
 def build_layer_coefficients(
@@ -57,12 +65,32 @@ def build_layer_coefficients(
     )
     owner_pair = attention.owner_pair / rho_index
 
+    # Forward-only terms: the exact forward FLOPs that recomputation re-runs.
+    projection_forward = attention.projection_linear_forward / rho_gemm
+    core_linear_forward = attention.sparse_linear_forward / rho_core
+    core_pair_forward = attention.core_pair_forward / rho_core
+    base_forward = projection_forward + core_linear_forward
+    # ``index_projection`` and ``owner_pair`` are forward-only by construction;
+    # ``index_backward`` contributes nothing on the forward pass.
+    owner_extra_forward = attention.index_projection / rho_gemm
+    owner_pair_forward = attention.owner_pair / rho_index
+
     dense_mlp = 3 * 6 * hidden * dense_ffn
     router = 3 * 2 * hidden * experts
     routed = 3 * 6 * hidden * moe_ffn * router_topk
     shared = 3 * 6 * hidden * shared_ffn
     moe_mlp = router + routed + shared
     delta = _routing_delta(model, parallel, workload, hidden, moe_ffn, router_topk) / rho_gemm
+
+    # The merged GEMM terms carry the standard fwd 1 + bwd 2 multiplier, so the
+    # forward pass is the bare ``2*M*N*K`` GEMM count (up/gate/down = 6*H*F).
+    dense_mlp_forward = 6 * hidden * dense_ffn
+    router_forward = 2 * hidden * experts
+    routed_forward = 6 * hidden * moe_ffn * router_topk
+    shared_forward = 6 * hidden * shared_ffn
+    moe_mlp_forward = router_forward + routed_forward + shared_forward
+    # The routing-fluctuation delta is charged like the MoE GEMMs it models.
+    delta_forward = delta / 3.0
 
     terms = {
         key: float(value)
@@ -72,6 +100,8 @@ def build_layer_coefficients(
     terms.update({
         "dense_mlp": dense_mlp / rho_gemm,
         "moe_mlp": moe_mlp / rho_gemm,
+        "dense_mlp_forward": dense_mlp_forward / rho_gemm,
+        "moe_mlp_forward": moe_mlp_forward / rho_gemm,
     })
     if "effective_topk" not in terms:
         terms["effective_topk"] = 0.0
@@ -84,6 +114,13 @@ def build_layer_coefficients(
         owner_pair=owner_pair,
         core_pair=core_pair,
         moe_routing_delta=delta,
+        dense_linear_forward=base_forward + dense_mlp_forward / rho_gemm,
+        dense_owner_linear_forward=base_forward + dense_mlp_forward / rho_gemm + owner_extra_forward,
+        moe_owner_linear_forward=base_forward + moe_mlp_forward / rho_gemm + owner_extra_forward,
+        moe_skip_linear_forward=base_forward + moe_mlp_forward / rho_gemm,
+        owner_pair_forward=owner_pair_forward,
+        core_pair_forward=core_pair_forward,
+        moe_routing_delta_forward=delta_forward,
         terms=terms,
         attention_capabilities=capabilities,
     )

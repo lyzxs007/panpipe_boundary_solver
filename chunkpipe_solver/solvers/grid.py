@@ -27,7 +27,10 @@ class GridThresholdSolver(BoundarySolver):
         q_max = math.floor(c.max_chunk_tokens / alignment)
         seed = self._seed_units(total, c.chunk_count, q_min, q_max)
         seed_boundaries = [alignment * value for value in seed]
-        high = max(problem.edge_cost(x, y) for x, y in zip(seed_boundaries, seed_boundaries[1:]))
+        high = max(
+            problem.edge_cost(x, y, i)
+            for i, (x, y) in enumerate(zip(seed_boundaries, seed_boundaries[1:]))
+        )
         low = max(stage.fixed + stage.potential(c.sequence_length) / c.chunk_count for stage in problem.stages)
         max_iterations = int(options.get("max_iterations", 200))
         rel_tol = float(options.get("relative_load_tolerance", 1e-13))
@@ -75,7 +78,10 @@ class GridThresholdSolver(BoundarySolver):
             raise SolverError("failed to recover the exact grid threshold")
         units = self.backtrack(problem, high, steps)
         boundaries = [value * alignment for value in units]
-        objective = max(problem.edge_cost(x, y) for x, y in zip(boundaries, boundaries[1:]))
+        objective = max(
+            problem.edge_cost(x, y, i)
+            for i, (x, y) in enumerate(zip(boundaries, boundaries[1:]))
+        )
         previous = math.nextafter(objective, -math.inf)
         previous_feasible = self.reach(problem, previous)[0]
         return SolveResult(
@@ -100,30 +106,30 @@ class GridThresholdSolver(BoundarySolver):
         steps = [GridStep(0, 0)]
         for used in range(c.chunk_count):
             current = steps[-1]
-            if problem.edge_cost(current.low * a, (current.low + q_min) * a) > threshold:
+            if problem.edge_cost(current.low * a, (current.low + q_min) * a, used) > threshold:
                 return False, steps
-            if problem.edge_cost(current.high * a, (current.high + q_min) * a) <= threshold:
+            if problem.edge_cost(current.high * a, (current.high + q_min) * a, used) <= threshold:
                 predecessor_high = current.high
             else:
                 left, right = current.low, current.high
                 while left < right:
                     middle = (left + right + 1) // 2
-                    if problem.edge_cost(middle * a, (middle + q_min) * a) <= threshold:
+                    if problem.edge_cost(middle * a, (middle + q_min) * a, used) <= threshold:
                         left = middle
                     else:
                         right = middle - 1
                 predecessor_high = left
             cap_units = min(total, predecessor_high + q_max)
-            max_end = problem.max_end(predecessor_high * a, threshold, cap_units * a)
+            max_end = problem.max_end(predecessor_high * a, threshold, cap_units * a, used)
             if max_end is None:
                 return False, steps
             edge_high = min(cap_units, max(predecessor_high, math.floor(max_end / a)))
             while edge_high < cap_units and problem.edge_cost(
-                predecessor_high * a, (edge_high + 1) * a
+                predecessor_high * a, (edge_high + 1) * a, used
             ) <= threshold:
                 edge_high += 1
             while edge_high >= predecessor_high + q_min and problem.edge_cost(
-                predecessor_high * a, edge_high * a
+                predecessor_high * a, edge_high * a, used
             ) > threshold:
                 edge_high -= 1
             next_low = current.low + q_min
@@ -150,7 +156,7 @@ class GridThresholdSolver(BoundarySolver):
             if low > high:
                 raise SolverError("grid backtracking found no legal predecessor")
             start = high
-            if problem.edge_cost(start * a, end * a) > threshold:
+            if problem.edge_cost(start * a, end * a, used - 1) > threshold:
                 raise SolverError("grid backtracking violated the threshold")
             result.append(start)
             end = start

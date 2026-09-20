@@ -1,6 +1,6 @@
 schema_version: chunkpipe-coefficients/v1
 sequence_length: 1048576
-chunk_count: 8
+chunk_count: 16
 objective_unit: flops
 constraints:
   alignment: 128
@@ -12,6 +12,9 @@ stages:
   linear: 48562176000.0
   pair: 32768.0
   routing: 0.0
+  forward_linear: 15291908096.0
+  forward_pair: 32768.0
+  forward_routing: 0.0
   metadata:
     decoder_range:
     - 0
@@ -27,6 +30,9 @@ stages:
   linear: 40417886208.0
   pair: 16384.0
   routing: 0.0
+  forward_linear: 12739674112.0
+  forward_pair: 16384.0
+  forward_routing: 0.0
   metadata:
     decoder_range:
     - 10
@@ -41,6 +47,9 @@ stages:
   linear: 40417886208.0
   pair: 16384.0
   routing: 0.0
+  forward_linear: 12739674112.0
+  forward_pair: 16384.0
+  forward_routing: 0.0
   metadata:
     decoder_range:
     - 18
@@ -55,6 +64,9 @@ stages:
   linear: 40417886208.0
   pair: 16384.0
   routing: 0.0
+  forward_linear: 12739674112.0
+  forward_pair: 16384.0
+  forward_routing: 0.0
   metadata:
     decoder_range:
     - 26
@@ -69,6 +81,9 @@ stages:
   linear: 60626829312.0
   pair: 24576.0
   routing: 0.0
+  forward_linear: 19109511168.0
+  forward_pair: 24576.0
+  forward_routing: 0.0
   metadata:
     decoder_range:
     - 34
@@ -83,6 +98,9 @@ stages:
   linear: 60626829312.0
   pair: 24576.0
   routing: 0.0
+  forward_linear: 19109511168.0
+  forward_pair: 24576.0
+  forward_routing: 0.0
   metadata:
     decoder_range:
     - 46
@@ -97,6 +115,9 @@ stages:
   linear: 60626829312.0
   pair: 24576.0
   routing: 0.0
+  forward_linear: 19109511168.0
+  forward_pair: 24576.0
+  forward_routing: 0.0
   metadata:
     decoder_range:
     - 58
@@ -111,6 +132,9 @@ stages:
   linear: 57452003328.0
   pair: 24576.0
   routing: 0.0
+  forward_linear: 18336448512.0
+  forward_pair: 24576.0
+  forward_routing: 0.0
   metadata:
     decoder_range:
     - 70
@@ -131,12 +155,16 @@ metadata:
   coefficient_source: static_graph
   layer_terms:
     mla: 990117888.0
+    mla_forward: 330039296.0
     sparse_attention: 1996488704.0
+    sparse_attention_forward: 570425344.0
     effective_topk: 2048.0
     indexer_projection: 37486592.0
     indexer_backward: 33554432.0
     dense_mlp: 1358954496.0
     moe_mlp: 2047868928.0
+    dense_mlp_forward: 452984832.0
+    moe_mlp_forward: 682622976.0
   pipeline_decoder_boundaries:
   - 0
   - 10
@@ -223,3 +251,6 @@ metadata:
       modules:
       - mtp x1
       - output_logits
+recompute:
+  keep_activations_chunks: 8
+  recompute_chunk_count: 8

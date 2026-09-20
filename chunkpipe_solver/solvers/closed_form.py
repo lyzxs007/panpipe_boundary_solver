@@ -14,6 +14,11 @@ class ClosedFormSolver(BoundarySolver):
         problem.validate()
         if problem.constraints.alignment != 1:
             raise SolverError("closed_form is a continuous relaxation and requires alignment: 1")
+        if problem.recompute is not None:
+            raise SolverError(
+                "closed_form does not support activation recomputation (chunks are no longer "
+                "homogeneous); use grid_threshold or minimax_dp"
+            )
         first = problem.stages[0]
         if first.routing != 0 or any(
             (stage.fixed, stage.linear, stage.pair, stage.routing)
