@@ -1,6 +1,6 @@
 schema_version: chunkpipe-coefficients/v1
 sequence_length: 1048576
-chunk_count: 8
+chunk_count: 16
 objective_unit: flops
 constraints:
   alignment: 128
@@ -12,9 +12,12 @@ stages:
   linear: 14014218240.0
   pair: 917504.0
   routing: 0.0
+  length_square: 0.0
+  forward_fixed: 0.0
   forward_linear: 4671406080.0
   forward_pair: 262144.0
   forward_routing: 0.0
+  forward_length_square: 0.0
   metadata:
     decoder_range:
     - 0
@@ -30,9 +33,12 @@ stages:
   linear: 10535436288.0
   pair: 688128.0
   routing: 0.0
+  length_square: 0.0
+  forward_fixed: 0.0
   forward_linear: 3511812096.0
   forward_pair: 196608.0
   forward_routing: 0.0
+  forward_length_square: 0.0
   metadata:
     decoder_range:
     - 4
@@ -47,9 +53,12 @@ stages:
   linear: 14047248384.0
   pair: 917504.0
   routing: 0.0
+  length_square: 0.0
+  forward_fixed: 0.0
   forward_linear: 4682416128.0
   forward_pair: 262144.0
   forward_routing: 0.0
+  forward_length_square: 0.0
   metadata:
     decoder_range:
     - 7
@@ -64,9 +73,12 @@ stages:
   linear: 14047248384.0
   pair: 917504.0
   routing: 0.0
+  length_square: 0.0
+  forward_fixed: 0.0
   forward_linear: 4682416128.0
   forward_pair: 262144.0
   forward_routing: 0.0
+  forward_length_square: 0.0
   metadata:
     decoder_range:
     - 11
@@ -81,9 +93,12 @@ stages:
   linear: 14047248384.0
   pair: 917504.0
   routing: 0.0
+  length_square: 0.0
+  forward_fixed: 0.0
   forward_linear: 4682416128.0
   forward_pair: 262144.0
   forward_routing: 0.0
+  forward_length_square: 0.0
   metadata:
     decoder_range:
     - 15
@@ -98,9 +113,12 @@ stages:
   linear: 14047248384.0
   pair: 917504.0
   routing: 0.0
+  length_square: 0.0
+  forward_fixed: 0.0
   forward_linear: 4682416128.0
   forward_pair: 262144.0
   forward_routing: 0.0
+  forward_length_square: 0.0
   metadata:
     decoder_range:
     - 19
@@ -115,9 +133,12 @@ stages:
   linear: 14047248384.0
   pair: 917504.0
   routing: 0.0
+  length_square: 0.0
+  forward_fixed: 0.0
   forward_linear: 4682416128.0
   forward_pair: 262144.0
   forward_routing: 0.0
+  forward_length_square: 0.0
   metadata:
     decoder_range:
     - 23
@@ -132,9 +153,12 @@ stages:
   linear: 14047248384.0
   pair: 917504.0
   routing: 0.0
+  length_square: 0.0
+  forward_fixed: 0.0
   forward_linear: 4682416128.0
   forward_pair: 262144.0
   forward_routing: 0.0
+  forward_length_square: 0.0
   metadata:
     decoder_range:
     - 27
@@ -149,9 +173,12 @@ stages:
   linear: 14047248384.0
   pair: 917504.0
   routing: 0.0
+  length_square: 0.0
+  forward_fixed: 0.0
   forward_linear: 4682416128.0
   forward_pair: 262144.0
   forward_routing: 0.0
+  forward_length_square: 0.0
   metadata:
     decoder_range:
     - 31
@@ -166,9 +193,12 @@ stages:
   linear: 14047248384.0
   pair: 917504.0
   routing: 0.0
+  length_square: 0.0
+  forward_fixed: 0.0
   forward_linear: 4682416128.0
   forward_pair: 262144.0
   forward_routing: 0.0
+  forward_length_square: 0.0
   metadata:
     decoder_range:
     - 35
@@ -183,9 +213,12 @@ stages:
   linear: 14047248384.0
   pair: 917504.0
   routing: 0.0
+  length_square: 0.0
+  forward_fixed: 0.0
   forward_linear: 4682416128.0
   forward_pair: 262144.0
   forward_routing: 0.0
+  forward_length_square: 0.0
   metadata:
     decoder_range:
     - 39
@@ -200,9 +233,12 @@ stages:
   linear: 14047248384.0
   pair: 917504.0
   routing: 0.0
+  length_square: 0.0
+  forward_fixed: 0.0
   forward_linear: 4682416128.0
   forward_pair: 262144.0
   forward_routing: 0.0
+  forward_length_square: 0.0
   metadata:
     decoder_range:
     - 43
@@ -217,9 +253,12 @@ stages:
   linear: 14047248384.0
   pair: 917504.0
   routing: 0.0
+  length_square: 0.0
+  forward_fixed: 0.0
   forward_linear: 4682416128.0
   forward_pair: 262144.0
   forward_routing: 0.0
+  forward_length_square: 0.0
   metadata:
     decoder_range:
     - 47
@@ -234,9 +273,12 @@ stages:
   linear: 14047248384.0
   pair: 917504.0
   routing: 0.0
+  length_square: 0.0
+  forward_fixed: 0.0
   forward_linear: 4682416128.0
   forward_pair: 262144.0
   forward_routing: 0.0
+  forward_length_square: 0.0
   metadata:
     decoder_range:
     - 51
@@ -251,9 +293,12 @@ stages:
   linear: 14047248384.0
   pair: 917504.0
   routing: 0.0
+  length_square: 0.0
+  forward_fixed: 0.0
   forward_linear: 4682416128.0
   forward_pair: 262144.0
   forward_routing: 0.0
+  forward_length_square: 0.0
   metadata:
     decoder_range:
     - 55
@@ -268,9 +313,12 @@ stages:
   linear: 22338207744.0
   pair: 688128.0
   routing: 0.0
+  length_square: 0.0
+  forward_fixed: 0.0
   forward_linear: 7446069248.0
   forward_pair: 196608.0
   forward_routing: 0.0
+  forward_length_square: 0.0
   metadata:
     decoder_range:
     - 59
@@ -299,6 +347,7 @@ metadata:
     dense_mlp_forward: 792723456.0
     moe_mlp_forward: 796393472.0
     effective_topk: 0.0
+  tensor_parallel: 8
   pipeline_decoder_boundaries:
   - 0
   - 4
@@ -459,4 +508,4 @@ metadata:
       - output_logits
 recompute:
   keep_activations_chunks: 0
-  recompute_chunk_count: 8
+  recompute_chunk_count: 16

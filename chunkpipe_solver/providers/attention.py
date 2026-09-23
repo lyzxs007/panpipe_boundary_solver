@@ -37,10 +37,11 @@ class AttentionTerms:
     owner_pair: float = 0.0
     sparse_linear: float = 0.0
     core_pair: float = 0.0
-    # Forward-only contributions, exact FLOPs of running the forward pass once
-    # more (what recomputation adds). ``index_projection`` and ``owner_pair`` are
-    # already forward-only, so they have no separate forward companion.
+    # Forward part of each merged term above; the backward part is the
+    # difference. ``owner_pair`` (Indexer scores) is forward-only and
+    # ``index_backward`` is backward-only, so neither has a separate field.
     projection_linear_forward: float = 0.0
+    index_projection_forward: float = 0.0
     sparse_linear_forward: float = 0.0
     core_pair_forward: float = 0.0
     metadata: dict[str, Any] | None = None
@@ -195,15 +196,17 @@ def _sparse_topk(ctx: AttentionContext) -> AttentionTerms:
 
 def _dsa_indexer(ctx: AttentionContext) -> AttentionTerms:
     _require_positive_context(ctx, "DSA Indexer", "q_lora_rank", "index_heads", "index_dim", "index_topk")
-    projection = 2 * (
+    projection_forward = (
         2 * ctx.q_lora_rank * ctx.index_heads * ctx.index_dim
         + 2 * ctx.hidden_size * ctx.index_dim
         + 2 * ctx.hidden_size * ctx.index_heads
     )
+    projection = 2 * projection_forward
     backward = 4 * ctx.index_topk * ctx.index_heads * ctx.index_dim
     owner_pair = 2 * ctx.index_heads * ctx.index_dim
     return AttentionTerms(
         index_projection=projection,
+        index_projection_forward=projection_forward,
         index_backward=backward,
         owner_pair=owner_pair,
         metadata={"indexer_projection": float(projection), "indexer_backward": float(backward)},
@@ -222,6 +225,7 @@ def _combine(*terms: AttentionTerms) -> AttentionTerms:
         sparse_linear=sum(term.sparse_linear for term in terms),
         core_pair=sum(term.core_pair for term in terms),
         projection_linear_forward=sum(term.projection_linear_forward for term in terms),
+        index_projection_forward=sum(term.index_projection_forward for term in terms),
         sparse_linear_forward=sum(term.sparse_linear_forward for term in terms),
         core_pair_forward=sum(term.core_pair_forward for term in terms),
         metadata=metadata,

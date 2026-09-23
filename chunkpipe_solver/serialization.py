@@ -27,9 +27,12 @@ def problem_snapshot(problem: WorkloadProblem) -> dict[str, Any]:
                 "linear": stage.linear,
                 "pair": stage.pair,
                 "routing": stage.routing,
+                "length_square": stage.length_square,
+                "forward_fixed": stage.forward_fixed,
                 "forward_linear": stage.forward_linear,
                 "forward_pair": stage.forward_pair,
                 "forward_routing": stage.forward_routing,
+                "forward_length_square": stage.forward_length_square,
                 "metadata": stage.metadata,
             }
             for stage in problem.stages
@@ -58,9 +61,11 @@ def solution_document(
         "boundaries": list(result.boundaries),
         "chunk_lengths": list(result.chunk_lengths),
         "objective": {
-            "type": "chunk_minimax",
+            "type": "forward_backward_minimax",
             "unit": problem.metadata.get("objective_unit", "flops"),
-            "threshold": result.objective,
+            "value": result.objective,
+            "forward_max": verification["forward_max"],
+            "backward_max": verification["backward_max"],
         },
         "certificate": {
             "solver": result.solver,
@@ -86,7 +91,7 @@ def solution_document(
 def _augment_chunks(
     chunks: list[dict[str, Any]], problem: WorkloadProblem, pipeline: dict[str, Any] | None
 ) -> list[dict[str, Any]]:
-    """Add per-device aggregation to each chunk when VPP interleaving is active."""
+    """Add per-device forward/backward aggregation to each chunk when VPP interleaving is active."""
     if not pipeline or int(pipeline.get("virtual_pipeline_parallel", 1)) <= 1:
         return chunks
     pp_rank_of = {
@@ -94,14 +99,16 @@ def _augment_chunks(
     }
     augmented: list[dict[str, Any]] = []
     for chunk in chunks:
-        stage_costs = chunk.get("stage_costs", {})
-        device_costs: dict[str, float] = {}
-        for name, cost in stage_costs.items():
-            key = f"device_{pp_rank_of.get(name, 0)}"
-            device_costs[key] = device_costs.get(key, 0.0) + cost
         record = dict(chunk)
-        record["device_costs"] = device_costs
-        record["device_bottleneck"] = max(device_costs.values()) if device_costs else 0.0
+        for pass_name in ("forward", "backward"):
+            block = dict(chunk[pass_name])
+            device_costs: dict[str, float] = {}
+            for name, cost in block["stage_costs"].items():
+                key = f"device_{pp_rank_of.get(name, 0)}"
+                device_costs[key] = device_costs.get(key, 0.0) + cost
+            block["device_costs"] = device_costs
+            block["device_bottleneck"] = max(device_costs.values()) if device_costs else 0.0
+            record[pass_name] = block
         augmented.append(record)
     return augmented
 

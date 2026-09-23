@@ -45,6 +45,10 @@ def build_static_problem(config: InputConfig) -> WorkloadProblem:
     objective_unit = str(workload.get("objective_unit", "flops"))
     if objective_unit not in {"flops", "equivalent_flops"}:
         raise ConfigError("workload_model.objective_unit must be flops or equivalent_flops")
+    # 目标固定为 max F + max B；显式填写时只能是这个值
+    objective = workload.get("objective", "forward_backward_minimax")
+    if objective != "forward_backward_minimax":
+        raise ConfigError("workload_model.objective must be forward_backward_minimax")
 
     # 系数来源决定 stage 数据是从静态图计算还是使用预声明覆盖值
     coefficient_source = str(
@@ -98,7 +102,7 @@ def build_static_problem(config: InputConfig) -> WorkloadProblem:
 
     # 汇总切分约束与元数据，仅在对应信息存在时才写入 metadata
     constraints = _constraints(chunking, training, model, parallel)
-    # 解析 ChunkPipe 激活重计算策略（None 表示不重算，与旧行为一致）
+    # 解析 ChunkPipe 激活重计算策略（None 表示不重算）
     recompute = _recompute_policy(training, constraints.chunk_count)
     metadata: dict[str, Any] = {
         "model_source": model.get("_source_path"),
@@ -106,6 +110,8 @@ def build_static_problem(config: InputConfig) -> WorkloadProblem:
         "coefficient_source": coefficient_source,
         "layer_terms": layer_terms,
     }
+    if coefficient_source == "static_graph":
+        metadata["tensor_parallel"] = _tensor_parallel(parallel)
     if boundaries is not None:
         metadata["pipeline_decoder_boundaries"] = boundaries
     if capabilities:
@@ -154,7 +160,7 @@ def _resolve_virtual_stages(
     1. an explicit Megatron ``pipeline-model-parallel-layout`` string;
     2. a default VPP split when ``virtual_pipeline_parallel > 1`` (uniform, or
        explicit ``decoder_layer_boundaries`` of length ``PP*VPP+1``);
-    3. the plain ``PP`` partition (``VPP = 1``), identical to earlier behaviour.
+    3. the plain ``PP`` partition (``VPP = 1``).
     """
     pp = int(parallel.get("pipeline_parallel", 1))
     vpp = int(parallel.get("virtual_pipeline_parallel", 1))
@@ -328,10 +334,12 @@ def _build_stages(
         raise ConfigError("runtime fixed costs are forbidden; use per_chunk_fixed_cost.mode: zero")
     vpp = int(parallel.get("virtual_pipeline_parallel", 1))
     has_indexer = coefficients.attention_capabilities.get("indexer") != "none"
+    skew = _indexer_tp_skew(parallel)
     stages: list[StageCost] = []
     for vstage in virtual_stages:
         linear = pair = routing_delta = 0.0
         forward_linear = forward_pair = forward_routing = 0.0
+        indexer_pair = indexer_pair_forward = 0.0
         owners = moe_layers = 0
         for layer in range(vstage.decoder_start, vstage.decoder_end):
             owner = adapter.indexer_owner(layer, model) if has_indexer else False
@@ -359,11 +367,15 @@ def _build_stages(
             if owner:
                 pair += coefficients.owner_pair
                 forward_pair += coefficients.owner_pair_forward
+                indexer_pair += coefficients.owner_pair
+                indexer_pair_forward += coefficients.owner_pair_forward
         stages.append(StageCost(
             name=_stage_name(vstage, vpp), fixed=0.0, linear=linear, pair=pair,
             routing=routing_delta,
             forward_linear=forward_linear, forward_pair=forward_pair,
             forward_routing=forward_routing,
+            length_square=skew * indexer_pair,
+            forward_length_square=skew * indexer_pair_forward,
             metadata={
                 "decoder_range": [vstage.decoder_start, vstage.decoder_end],
                 "pp_rank": vstage.pp_rank,
@@ -374,9 +386,28 @@ def _build_stages(
             },
         ))
     _add_stage_modules(
-        stages, virtual_stages, model, workload, coefficients, moe_pattern, has_indexer,
+        stages, virtual_stages, model, workload, coefficients, moe_pattern, has_indexer, skew,
     )
     return stages
+
+
+def _tensor_parallel(parallel: dict[str, Any]) -> int:
+    tp = parallel.get("tensor_parallel", 1)
+    if isinstance(tp, bool) or not isinstance(tp, int) or tp < 1:
+        raise ConfigError("parallel.tensor_parallel must be a positive integer")
+    return tp
+
+
+def _indexer_tp_skew(parallel: dict[str, Any]) -> float:
+    """``length_square`` weight per unit of Indexer ``pair`` coefficient.
+
+    The fused DSA Indexer splits a chunk's query rows across TP ranks in
+    contiguous blocks, so the last rank scores the longest prefixes and the chunk
+    waits for it. Charged as TP times the last rank's work, a chunk of length
+    ``s`` costs ``(1 - 1/TP) s^2 / 2`` pairs more than the TP-mean.
+    """
+    tp = _tensor_parallel(parallel)
+    return (1.0 - 1.0 / tp) / 2.0
 
 
 def _moe_pattern(model: dict[str, Any]) -> list[bool]:
@@ -446,7 +477,7 @@ def _periodic_moe_pattern(model: dict[str, Any], layers: int, frequency: int) ->
 def _add_stage_modules(
     stages: list[StageCost], virtual_stages: list[VirtualStage],
     model: dict[str, Any], workload: dict[str, Any], coefficients: LayerCoefficients,
-    moe_pattern: list[bool], has_indexer: bool,
+    moe_pattern: list[bool], has_indexer: bool, tp_indexer_skew: float = 0.0,
 ) -> None:
     """Fold output-logits and MTP work into the stages that own those modules."""
     accounting = workload.get("accounting", {})
@@ -462,6 +493,7 @@ def _add_stage_modules(
     for position, vstage in enumerate(virtual_stages):
         linear = pair = routing = 0.0
         forward_linear = forward_pair = forward_routing = 0.0
+        square = forward_square = 0.0
         audit: dict[str, float] = {}
         if include_logits and vstage.loss:
             # 输出 logits 的 fwd+bwd 为 6*H*V，forward 为裸 GEMM 2*H*V
@@ -479,6 +511,9 @@ def _add_stage_modules(
             forward_linear += block_forward_linear
             forward_pair += block_forward_pair
             forward_routing += block_forward_routing
+            if has_indexer:
+                square += tp_indexer_skew * vstage.mtp_layers * coefficients.owner_pair
+                forward_square += tp_indexer_skew * vstage.mtp_layers * coefficients.owner_pair_forward
             audit["stage_mtp_linear"] = block_linear
             audit["stage_mtp_pair"] = block_pair
         if not (linear or pair or routing):
@@ -487,9 +522,12 @@ def _add_stage_modules(
         stages[position] = StageCost(
             name=old.name, fixed=old.fixed, linear=old.linear + linear,
             pair=old.pair + pair, routing=old.routing + routing,
+            forward_fixed=old.forward_fixed,
             forward_linear=old.forward_linear + forward_linear,
             forward_pair=old.forward_pair + forward_pair,
             forward_routing=old.forward_routing + forward_routing,
+            length_square=old.length_square + square,
+            forward_length_square=old.forward_length_square + forward_square,
             metadata={**old.metadata, "stage_module_linear": linear, **audit},
         )
 
@@ -570,9 +608,12 @@ def _override_stages(workload: dict[str, Any], source: str) -> list[StageCost]:
             name=str(value.get("name", f"stage_{index}")), fixed=float(value.get("fixed", 0)),
             linear=float(value["linear"]), pair=float(value["pair"]),
             routing=float(value.get("routing", 0)),
+            forward_fixed=float(value.get("forward_fixed", 0)),
             forward_linear=float(value.get("forward_linear", 0)),
             forward_pair=float(value.get("forward_pair", 0)),
             forward_routing=float(value.get("forward_routing", 0)),
+            length_square=float(value.get("length_square", 0)),
+            forward_length_square=float(value.get("forward_length_square", 0)),
             metadata={"source": source},
         ))
     return result

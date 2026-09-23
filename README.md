@@ -7,7 +7,7 @@
 - 输入只包含训练前已知的模型、训练、并行配置和显式声明的经验先验。
 - 将配置适配、系数构造、数学问题、求解算法、验证和序列化分层。
 - 默认以理论 FLOPs 为目标单位；可选 `equivalent_flops` 使用预声明的相对效率先验。
-- 对配置的 minimax 目标输出可复算证书；不将该目标等同于完整异质流水线 makespan。
+- 目标是切分后 Chunk 计算均衡（`max F + max B`），输出可复算证书；不优化 PP stage 间的不均衡，也不等同于完整异质流水线 makespan。
 - 求解器通过注册表替换，便于后续加入新的连续、整数或 flow-shop 算法。
 
 ## 数据流
@@ -31,20 +31,26 @@
 
 ## 工作量对象
 
-每个流水 stage 由 `StageCost(fixed, linear, pair, routing)` 表示。区间 `[x,y]` 的代价为：
+每个流水 stage 由 `StageCost(fixed, linear, pair, routing, forward_fixed, forward_linear, forward_pair, forward_routing, length_square, forward_length_square)` 表示。`fixed/linear/pair/routing/length_square` 是前向+反向总量，`forward_*` 是其中的前向部分，反向部分是两者之差。区间 `[x,y]` 上每一类代价都是同一形式：
 
 ```text
-T_p(x,y) = O_p + Phi_p(y) - Phi_p(x) + Delta_p * sqrt(y-x)
+C_p(x,y) = O_p + Phi_p(y) - Phi_p(x) + Q_p (y-x)^2 + Delta_p * sqrt(y-x)
 Phi_p(z) = (A_p + B_p/2)z + B_p z^2/2
 ```
+
+用总量系数得到 `T_p`，用前向系数得到 `F_p`，用差值得到 `B_p = T_p - F_p`。DSA 的 Indexer 打分项只有前向，因此 `F:B` 随 Chunk 位置变化。
+
+`Q_p`（`length_square`）是 TP 组内 Indexer 瓶颈 rank 的附加项。fused DSA 路径在 TP 组内按序列连续切分 chunk 的 query 行，rank 越大前缀越长，chunk 的完成时间取最后一个 rank。按 TP 组总量计价，该 rank 的因果对数比 `pair` 计数多 `(1-1/TP)/2 · s^2`，因此 `Q_p = (1-1/TP)/2 · Indexer pair 系数`（decoder 层 Indexer 与 MTP block 的 Indexer 之和），只属于前向。`parallel.tensor_parallel` 为 1 或缺省时 `Q_p = 0`。Sparse Core Attention 每行代价被 top-k 封顶、权重 GEMM 按 head/hidden 切分，两者在 rank 间均衡，不产生该项。推导与代码依据见设计文档 §8.5。
 
 问题目标是：
 
 ```text
-minimize max_{chunk i, stage p} T_p(b_i, b_{i+1})
+minimize  max_{i,p} F_p(b_i, b_{i+1}) + max_{i,p} B_p(b_i, b_{i+1})
 ```
 
-约束包含固定 chunk 数、总序列长度、最小/最大 chunk 长度和边界对齐。激活重计算不属于当前工作量模型，配置启用时会直接报错，避免形成错误系数。
+1F1B 以 Chunk 为 micro-batch 调度，稳定阶段一个时间片执行某个 Chunk 的前向和另一个序号 Chunk 的反向，所以时间片长度的上界是 `max F + max B`，而不是单个 Chunk 的 `F+B`。零通信下流水完成时间满足 `C_max ≤ (M·N + P − 1)(F* + B*)`（`M` 为序列数），所有 F 相等且所有 B 相等时取等。若每个 stage 的每一项都有相同的前向占比 `r`，则 `F = rT`、`B = (1−r)T`，目标化为 `max T`。
+
+约束包含固定 chunk 数、总序列长度、最小/最大 chunk 长度和边界对齐。
 
 ## 目录职责
 
@@ -118,9 +124,9 @@ PYTHONPATH=. python3 -m chunkpipe_solver examples/glm5_2_pp8_n8.yaml
 
 2. **默认 VPP 均匀切分**：`virtual_pipeline_parallel > 1` 但不给 layout 时，把 decoder 层均分为 `PP*VPP` 个连续组（`mode: uniform`，要求层数整除），或用 `mode: explicit` 显式给出长度为 `PP*VPP+1` 的 `decoder_layer_boundaries`。此时用 `module_placement`（使用虚拟阶段序号）声明 embedding/输出 logits/MTP 归属。
 
-3. **单一 PP 分层（VPP=1）**：与旧行为完全一致，`decoder_layer_boundaries` 长度为 `PP+1`，`module_placement` 使用 PP stage 序号。
+3. **单一 PP 分层（VPP=1）**：`decoder_layer_boundaries` 长度为 `PP+1`，`module_placement` 使用 PP stage 序号。
 
-阶段命名：`VPP=1` 时保持 `stage_{pp_rank}`；`VPP>1` 时为 `stage_p{pp_rank}_v{vpp_rank}`。求解目标在虚拟阶段粒度上做 chunk-minimax，即 `minimize max_{chunk, 虚拟阶段} T(·)`，从而反映交织流水中单个流水步的瓶颈。
+阶段命名：`VPP=1` 时为 `stage_{pp_rank}`；`VPP>1` 时为 `stage_p{pp_rank}_v{vpp_rank}`。目标在虚拟阶段粒度上取 `max F + max B`，两个 max 都取遍所有 chunk 和虚拟阶段，对应交织流水中单个流水步的瓶颈。
 
 ### 静态解析系数
 
@@ -136,15 +142,15 @@ MoE 层分布来自模型配置本身，不做猜测：`moe_layer_freq` 支持�
 
 ### 激活重计算（Activation Recomputation）
 
-`training.keep_activations_chunks: R` 声明 ChunkPipe 的激活重计算策略：最后 `R` 个 chunk 保留激活，前 `chunk_count - R` 个 chunk 在反向时重跑一次前向。缺省（不配置）或 `R == chunk_count` 表示完全不重算，结果与旧行为 bit-exact 一致；`R = 0` 表示所有 chunk 都重算。
+`training.keep_activations_chunks: R` 声明 ChunkPipe 的激活重计算策略：最后 `R` 个 chunk 保留激活，前 `chunk_count - R` 个 chunk 在反向时重跑一次前向。缺省（不配置）或 `R == chunk_count` 表示不重算；`R = 0` 表示所有 chunk 都重算。
 
-重算只对"被重算的 chunk"额外叠加一次前向 FLOPs（`forward_linear/forward_pair/forward_routing`）。这些值是相应 GEMM 的**精确前向 FLOPs**（如注意力 core 的 `2·M·N·K`、MLP 的 up/gate/down 三次 GEMM），不是对 fwd+bwd 总量的比例估计；合并系数 `linear/pair/routing` 仍是前向+反向总量，保持不变。预声明路径可直接在 `coefficient_overrides.stages[*]` 里写 `forward_linear/forward_pair/forward_routing`；静态路径由 builder 从模型结构精确计算。
+被重算的 chunk 前向代价不变，反向代价为 `B + F`（即前向+反向总量），重跑的前向计入反向时间片。`forward_*` 是相应 GEMM 的精确前向 FLOPs（如注意力 core 的 `2·M·N·K`、MLP 的 up/gate/down 三次 GEMM、Indexer 投影 `2·q_lora·H_idx·d_idx + 2·h·d_idx + 2·h·H_idx`），不是对总量的比例估计。预声明路径可直接在 `coefficient_overrides.stages[*]` 里写 `forward_*`；静态路径由 builder 从模型结构计算。
 
-支持重算的求解器是 `grid_threshold` 与 `minimax_dp`（chunk 序号进入代价函数，chunk 不再同质）；`closed_form` 与 `continuous_threshold` 在配置了重算时直接拒绝，并提示改用前两者。
+`grid_threshold` 与 `minimax_dp` 都把 chunk 序号传入代价函数，重算按序号计入反向。
 
 ### 预声明 stage 系数
 
-`coefficient_source: predeclared`（兼容旧名称 `predeclared_override`）直接读取每个 stage 的 `fixed/linear/pair/routing`（以及可选的 `forward_linear/forward_pair/forward_routing`）。该路径不要求模型加载器、模型 YAML 或 LoongForge 字段，适合复现实验、文档反推或接入其他解析模型；stage 数必须与 PP 一致。
+`coefficient_source: predeclared`（也接受 `predeclared_override`）直接读取每个 stage 的 `fixed/linear/pair/routing`（以及可选的 `forward_fixed/forward_linear/forward_pair/forward_routing`，缺省为 0，即整段代价都算作反向）。TP 瓶颈 rank 项不会自动推导，需要时用可选的 `length_square/forward_length_square` 直接给出。该路径不要求模型加载器、模型 YAML 或 LoongForge 字段，适合复现实验、文档反推或接入其他解析模型；stage 数必须与 PP 一致。
 
 ### 模型与注意力结构
 
@@ -207,9 +213,10 @@ register_attention_core("my_core", my_core)
 
 - `projection_linear`：投影和逐 token 计算，进入区间代价的线性系数 `A`。
 - `sparse_linear`：按选中 token 数量计算、但不产生 prefix 交互的部分，也进入 `A`。
-- `index_projection`、`index_backward`：Indexer 的线性工作量，分别按 GEMM/Indexer 先验折算后进入 `A`。
+- `index_projection`、`index_backward`：Indexer 的线性工作量，分别按 GEMM/Indexer 先验折算后进入 `A`；`index_backward` 只有反向。
 - `core_pair`：随历史 prefix 和当前区间交互增长的部分，进入二次/prefix 系数 `B`。
-- `owner_pair`：只在拥有 Indexer 或其他 owner 能力的层计入的交互项，进入 `B`，由 stage 聚合器按层归属累加。
+- `owner_pair`：只在拥有 Indexer 或其他 owner 能力的层计入的交互项，进入 `B`，由 stage 聚合器按层归属累加；只有前向。
+- `*_forward`（`projection_linear_forward`、`index_projection_forward`、`sparse_linear_forward`、`core_pair_forward`）：对应项的前向部分，决定 F/B 拆分。
 
 新增 projection、core 或 Indexer 时，只要它的工作量可以归入上述项，provider、系数组合器和现有求解器都不需要修改。组合结果会写入系数快照的 `attention_capabilities` 和数值 terms，便于检查实际选择了哪种结构。
 
@@ -244,7 +251,7 @@ register_attention_core("my_core", my_core)
 4. 更新 `verification.py`，确保验证器独立复算新项；
 5. 更新序列化快照、配置契约和回归测试。
 
-如果新项破坏了当前端点单调性，现有阈值搜索也不能直接复用，应改用能处理该结构的 DP 或新的状态空间求解器。若目标从 Chunk-stage minimax 变成完整 flow-shop makespan，则需要扩展 `WorkloadProblem` 和求解器目标，不能只新增一个 attention provider。
+如果新项破坏了当前端点单调性，现有阈值搜索也不能直接复用，应改用能处理该结构的 DP 或新的状态空间求解器。若需要以完整 flow-shop makespan（含 warmup/cooldown 与 stage 间依赖）为目标，则需要扩展 `WorkloadProblem` 和求解器目标，不能只新增一个 attention provider。
 
 ### 4. 推荐扩展流程
 
@@ -268,29 +275,29 @@ register_attention_core("my_core", my_core)
 
 | 名称 | 适用范围 | 性质与主要复杂度 |
 |---|---|---|
-| `closed_form` | 同质 stage、`routing=0` 的连续松弛基线 | 按总势函数等分；`O(N)`，不声明整数格点最优 |
-| `continuous_threshold` | 连续边界、异质 stage、可含路由项，要求 `alignment=1` | 外层 safeguarded Newton/二分，stage 反解；约 `O(PNI)` |
-| `grid_threshold` | 规则 C2 对齐格点 | 阈值可达与格点回溯；在实现支持的区间可达域上给出精确证书 |
-| `minimax_dp` | 小规模规则格点或独立精确核验 | 精确 minimax DP；朴素时间 `O(PNM²)`，受预算保护 |
-| `auto` | 默认生产入口 | 始终使用整数格点阈值；`alignment=1` 仍表示整数 token 格点 |
+| `grid_threshold` | 规则 C2 对齐格点，任意 F/B 拆分，支持重算 | 对比值 `θ = τ_B/τ_F` 做分支定界，每个 θ 用可达判定二分求最小 `τ`；单次可达判定 `O(PN log M)`；精确证书 |
+| `minimax_dp` | 小规模规则格点或独立精确核验 | 每个状态保留 `(max F, max B)` 的 Pareto 标签；受转移预算保护 |
+| `auto` | 默认生产入口 | 始终使用 `grid_threshold`；`alignment=1` 仍表示整数 token 格点 |
 
-其中 `P` 是 stage 数，`N` 是 chunk 数，`M=L/alignment`，`I` 是数值迭代次数。DP 的 `max_grid_states` 实际作为转移预算，避免在 1M 上下文上意外触发二次爆炸。
+其中 `P` 是 stage 数，`N` 是 chunk 数，`M=L/alignment`。DP 的 `max_grid_states` 实际作为转移预算，避免在 1M 上下文上意外触发二次爆炸。
 
-新增算法时继承 `solvers/base.py` 的 `BoundarySolver`，实现 `solve(problem, options)`，再通过 `register_solver(name, factory)` 注册。模型构造和输出层无需修改；新算法仍会经过统一独立验证。`closed_form` 和 `continuous_threshold` 需显式选择，用于连续松弛分析；默认 `auto` 保持边界为整数 token。
+`grid_threshold` 的精确性来自两点。第一，给定上限 `(τ, θτ)`，"所有 chunk 满足 `F ≤ τ` 且 `B ≤ θτ`" 的可行性对 `τ` 单调，且两类代价都随终点递增、随起点递减，所以格点可达集仍是区间，可达性检查与单一阈值时相同；最小可行值 `g(θ)` 由二分到浮点相邻得到，最后一个不可行值（或均值下界）作为 `g(θ)` 的下界。第二，最优值等于 `min_θ (1+θ)·g(θ)`，`g` 单调不增、`θ·g(θ)` 单调不减，因此区间 `[θ1, θ2]` 上的下界是 `g(θ2) + θ1·g(θ1)`。初始区间由只限 F、只限 B 两次求解给出；当最小下界与已找到的最好切分之差不超过容差时停止；被剪枝或无法再细分的区间的下界也计入 `lower_bound`。证书中给出 `lower_bound`、`gap`、`ratio_nodes`，`max_ratio_nodes`（默认 400）限制分支节点数，达到上限时 `exact_on_configured_domain` 为 false。
+
+新增算法时继承 `solvers/base.py` 的 `BoundarySolver`，实现 `solve(problem, options)`，再通过 `register_solver(name, factory)` 注册。模型构造和输出层无需修改；新算法仍会经过统一独立验证。
 
 ## 输出与证书
 
 边界输出包含：
 
 - `boundaries` 与 `chunk_lengths`；
-- 目标类型、单位和最终阈值；
+- 目标块：`type: forward_backward_minimax`、单位、`value = forward_max + backward_max`，以及 `forward_max`、`backward_max`；
 - 求解器名称及其适用域内的精确性声明；
-- 阈值 bracket 或算法附加信息；
+- 算法附加信息（`grid_threshold` 为下界、gap、分支节点数、只限 F / 只限 B 时的最优值）；
 - `pipeline` 块：`pipeline_parallel`、`virtual_pipeline_parallel`、layout 字符串，以及每个（虚拟）阶段的 `pp_rank`、`vpp_rank`、`decoder_range` 和模块归属；
-- 每个 chunk 的逐（虚拟）stage 代价、活跃瓶颈和长度裁剪状态；开启 VPP 时还额外给出按物理设备（pp_rank）聚合的 `device_costs` 与 `device_bottleneck`；
+- 每个 chunk 的 `forward` 与 `backward` 两块，各含逐（虚拟）stage 代价、瓶颈值、活跃 stage 和 `tight`（该 chunk 是否达到全局 `forward_max`/`backward_max`），以及是否重算、长度裁剪状态；开启 VPP 时每块还给出按物理设备（pp_rank）聚合的 `device_costs` 与 `device_bottleneck`；
 - 总长度、对齐、长度限制与目标残差复算结果。
 
-`exact_on_configured_domain` 仅说明对当前配置的 minimax 问题及该求解器声明的计算域成立，不代表真实训练 makespan 全局最优。系数快照用于审计最终进入求解器的数值，而非记录训练实测。
+`exact_on_configured_domain` 仅说明对当前配置的 `max F + max B` 问题及该求解器声明的计算域成立，不代表真实训练 makespan 全局最优。系数快照用于审计最终进入求解器的数值，而非记录训练实测。
 
 ## 验证
 
@@ -299,12 +306,14 @@ PYTHONPATH=. python3 -m unittest discover -s tests -v
 python3 -m compileall -q chunkpipe_solver tests
 ```
 
-验证覆盖：静态 GLM-5.2 系数、同质闭式势增量、连续与闭式对照、safeguarded Newton、含路由项的连续可行性、格点阈值/DP/穷举一致性、无效 IndexShare、不可行对齐约束、非有限数拒绝及输出单位。两个 GLM 示例还用于反向检查文档边界。
+验证覆盖：静态 GLM-5.2 系数、Indexer 前向拆分、比例拆分下格点解恢复闭式切分 (2.5) 且等于 `max T` 的穷举最优、非比例 F/B 拆分（含重算）下格点求解/DP/穷举一致性及下界有效性、前向不超过总量的校验、无效 IndexShare、不可行对齐约束、非有限数拒绝及输出单位。
 
 ## 当前边界
 
-- 只支持 `training.phase: pretrain`。激活重计算以 `training.keep_activations_chunks` 建模（精确前向 FLOPs 叠加），仅 `grid_threshold`/`minimax_dp` 支持。
-- 当前目标是 chunk-stage 绝对负载 minimax，不是完整 flow-shop completion-time 优化。
+- 只支持 `training.phase: pretrain`。激活重计算以 `training.keep_activations_chunks` 建模（重跑的前向计入反向），仅 `grid_threshold`/`minimax_dp` 支持。
+- 目标是 `max F + max B`，只让切分后的 chunk 计算均衡；PP stage 之间的不均衡由层切分决定，本工具不处理，也不做完整 flow-shop completion-time 优化。
+- 不含显存约束；单个 chunk 过大时通过增大 `chunk_count` 解决。
+- TP 按 fused DSA 路径（Indexer 按序列切分）建模；Megatron 原生 `dsa.py` 在每个 TP rank 重复计算 Indexer 的执行方式不在模型内。
 - 内置静态模型适配器目前只有 LoongForge；注意力 provider 已按 MHA/GQA/MLA、Dense/Sparse Core 和 Indexer 能力解耦，其他框架可注册适配器或直接使用预声明系数。
 - PP/VPP decoder 分层由输入显式给定（`decoder_layer_boundaries` 或 `pipeline-model-parallel-layout`）或均匀生成；本工具不优化流水层边界。
 - 固定 chunk 数是 v1 契约；不规则合法边界集合或跨 chunk 历史约束需要新的状态空间求解器。

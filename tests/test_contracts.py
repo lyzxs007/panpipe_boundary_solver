@@ -72,6 +72,8 @@ class ContractTest(unittest.TestCase):
         result = SolveResult((0, 5, 8), 25.0, "test", False)
         verification = {
             "constraints_valid": True,
+            "forward_max": 0.0,
+            "backward_max": 25.0,
             "max_objective_residual": 0.0,
             "chunks": [],
         }

@@ -2,35 +2,26 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import Any
+from functools import cached_property
+from typing import Any, NamedTuple
 
 from .errors import ConfigError, InfeasibleError
 
 
 @dataclass(frozen=True)
-class StageCost:
-    name: str
+class PassCost:
+    """Interval cost of one pass (forward or backward) on one stage.
+
+    ``cost(x, y) = fixed + (linear + pair/2)(y-x) + pair (y-x)(x+y)/2
+    + length_square (y-x)^2 + routing sqrt(y-x)``.
+    With nonnegative coefficients it increases in ``y`` and decreases in ``x``.
+    """
+
     fixed: float
     linear: float
     pair: float
     routing: float = 0.0
-    # Forward-only cost of running the stage's forward pass once more, which is
-    # what activation recomputation adds for a checkpointed chunk. Each of these
-    # is the exact forward FLOPs of the matching merged term, not a fraction of
-    # it: ``linear``/``pair``/``routing`` remain forward+backward totals.
-    forward_linear: float = 0.0
-    forward_pair: float = 0.0
-    forward_routing: float = 0.0
-    metadata: dict[str, Any] = field(default_factory=dict)
-
-    def __post_init__(self) -> None:
-        for name in (
-            "fixed", "linear", "pair", "routing",
-            "forward_linear", "forward_pair", "forward_routing",
-        ):
-            value = getattr(self, name)
-            if not math.isfinite(value) or value < 0:
-                raise ConfigError(f"stage {self.name}: {name} must be finite and nonnegative")
+    length_square: float = 0.0
 
     @property
     def potential_linear(self) -> float:
@@ -39,69 +30,136 @@ class StageCost:
     def potential(self, position: float) -> float:
         return self.potential_linear * position + self.pair * position * position / 2.0
 
-    def inverse_potential(self, value: float) -> float:
-        return self._inverse_potential(self.linear, self.pair, value)
-
-    @staticmethod
-    def _inverse_potential(linear: float, pair: float, value: float) -> float:
-        if value < 0:
-            raise ValueError("potential value must be nonnegative")
-        c = linear + pair / 2.0
-        if pair == 0:
-            if c == 0:
-                return math.inf
-            return value / c
-        return 2.0 * value / (c + math.sqrt(c * c + 2.0 * pair * value))
-
-    def _effective_coefficients(self, recompute: bool) -> tuple[float, float, float]:
-        """Return the (linear, pair, routing) terms to charge for this stage.
-
-        A checkpointed chunk re-runs the forward pass, so its cost is the merged
-        forward+backward total plus the forward-only terms.
-        """
-        if not recompute:
-            return self.linear, self.pair, self.routing
+    @property
+    def is_zero(self) -> bool:
         return (
-            self.linear + self.forward_linear,
-            self.pair + self.forward_pair,
-            self.routing + self.forward_routing,
+            self.fixed == 0 and self.linear == 0 and self.pair == 0
+            and self.routing == 0 and self.length_square == 0
         )
 
-    def cost(self, start: float, end: float, recompute: bool = False) -> float:
+    def cost(self, start: float, end: float) -> float:
         length = end - start
         if not math.isfinite(start) or not math.isfinite(end) or length <= 0:
             return math.inf
-        linear, pair, routing = self._effective_coefficients(recompute)
         value = (
             self.fixed
-            + (linear + pair / 2.0) * length
-            + pair * length * (start + end) / 2.0
-            + routing * math.sqrt(length)
+            + (self.linear + self.pair / 2.0) * length
+            + self.pair * length * (start + end) / 2.0
+            + self.length_square * length * length
+            + self.routing * math.sqrt(length)
         )
         return value if math.isfinite(value) else math.inf
 
-    def max_end(self, start: float, threshold: float, cap: float, recompute: bool = False) -> float | None:
+    def max_end(self, start: float, threshold: float, cap: float) -> float | None:
         if threshold < self.fixed:
             return None
-        if self.cost(start, cap, recompute) <= threshold:
+        if self.cost(start, cap) <= threshold:
             return cap
-        linear, pair, routing = self._effective_coefficients(recompute)
-        if linear == 0 and pair == 0 and routing == 0:
+        if self.linear == 0 and self.pair == 0 and self.routing == 0 and self.length_square == 0:
             return cap
-        if routing == 0:
-            potential_linear = linear + pair / 2.0
-            target = potential_linear * start + pair * start * start / 2.0 + threshold - self.fixed
-            return min(cap, self._inverse_potential(linear, pair, target))
-
+        if self.routing == 0:
+            # cost(start, start + s) - fixed = a s^2 + b s, solved for s without cancellation.
+            a = self.pair / 2.0 + self.length_square
+            b = self.potential_linear + self.pair * start
+            budget = threshold - self.fixed
+            if a == 0:
+                length = budget / b
+            else:
+                length = 2.0 * budget / (b + math.sqrt(b * b + 4.0 * a * budget))
+            return min(cap, start + length)
         low = start
         high = cap
         for _ in range(80):
             middle = (low + high) / 2.0
-            if self.cost(start, middle, recompute) <= threshold:
+            if self.cost(start, middle) <= threshold:
                 low = middle
             else:
                 high = middle
         return low
+
+
+@dataclass(frozen=True)
+class StageCost:
+    """Per-stage chunk cost.
+
+    ``fixed``/``linear``/``pair``/``routing`` are forward+backward totals; the
+    ``forward_*`` terms are the forward part of each total. The backward pass is
+    the difference; a recomputed chunk runs the forward pass again inside its
+    backward pass.
+    """
+
+    name: str
+    fixed: float
+    linear: float
+    pair: float
+    routing: float = 0.0
+    forward_linear: float = 0.0
+    forward_pair: float = 0.0
+    forward_routing: float = 0.0
+    forward_fixed: float = 0.0
+    length_square: float = 0.0
+    forward_length_square: float = 0.0
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        for name in (
+            "fixed", "linear", "pair", "routing", "length_square",
+            "forward_fixed", "forward_linear", "forward_pair", "forward_routing",
+            "forward_length_square",
+        ):
+            value = getattr(self, name)
+            if not math.isfinite(value) or value < 0:
+                raise ConfigError(f"stage {self.name}: {name} must be finite and nonnegative")
+        for name in ("fixed", "linear", "pair", "routing", "length_square"):
+            if getattr(self, f"forward_{name}") > getattr(self, name):
+                raise ConfigError(
+                    f"stage {self.name}: forward_{name} exceeds the forward+backward total {name}"
+                )
+
+    @cached_property
+    def _passes(self) -> tuple[PassCost, PassCost, PassCost, PassCost]:
+        total = PassCost(self.fixed, self.linear, self.pair, self.routing, self.length_square)
+        forward = PassCost(
+            self.forward_fixed, self.forward_linear, self.forward_pair,
+            self.forward_routing, self.forward_length_square,
+        )
+        backward = PassCost(
+            self.fixed - self.forward_fixed,
+            self.linear - self.forward_linear,
+            self.pair - self.forward_pair,
+            self.routing - self.forward_routing,
+            self.length_square - self.forward_length_square,
+        )
+        recomputed_total = PassCost(
+            self.fixed + self.forward_fixed,
+            self.linear + self.forward_linear,
+            self.pair + self.forward_pair,
+            self.routing + self.forward_routing,
+            self.length_square + self.forward_length_square,
+        )
+        return forward, backward, total, recomputed_total
+
+    def forward_pass(self) -> PassCost:
+        return self._passes[0]
+
+    def backward_pass(self, recompute: bool = False) -> PassCost:
+        return self._passes[2] if recompute else self._passes[1]
+
+    def total_pass(self, recompute: bool = False) -> PassCost:
+        return self._passes[3] if recompute else self._passes[2]
+
+    def cost(self, start: float, end: float, recompute: bool = False) -> float:
+        return self.total_pass(recompute).cost(start, end)
+
+    def pass_costs(self, start: float, end: float, recompute: bool = False) -> tuple[float, float]:
+        return self.forward_pass().cost(start, end), self.backward_pass(recompute).cost(start, end)
+
+
+class PassLimits(NamedTuple):
+    """Upper limits on every chunk's forward and backward cost."""
+
+    forward: float
+    backward: float
 
 
 @dataclass(frozen=True)
@@ -149,6 +207,12 @@ class RecomputePolicy:
 
 @dataclass(frozen=True)
 class WorkloadProblem:
+    """Boundary problem with objective ``max_{p,i} F_{p,i} + max_{p,i} B_{p,i}``.
+
+    ``F_{p,i}`` and ``B_{p,i}`` are the forward and backward costs of chunk ``i``
+    on stage ``p``.
+    """
+
     constraints: ChunkConstraints
     stages: tuple[StageCost, ...]
     metadata: dict[str, Any] = field(default_factory=dict)
@@ -177,26 +241,83 @@ class WorkloadProblem:
             raise ConfigError("recompute policy is active but the chunk index was not supplied")
         return self.recompute.recompute(index, self.constraints.chunk_count)
 
-    def edge_cost(self, start: float, end: float, index: int | None = None) -> float:
-        recompute = self._recompute(index)
-        return max(stage.cost(start, end, recompute) for stage in self.stages)
+    def is_recomputed(self, index: int) -> bool:
+        return self._recompute(index)
 
-    def active_stages(self, start: float, end: float, tolerance: float = 1e-9, index: int | None = None) -> list[str]:
+    def pass_costs(self, start: float, end: float, index: int | None = None) -> tuple[float, float]:
+        """Largest forward and largest backward cost of the chunk over all stages."""
         recompute = self._recompute(index)
-        costs = [(stage.name, stage.cost(start, end, recompute)) for stage in self.stages]
-        maximum = max(value for _, value in costs)
-        scale = max(1.0, abs(maximum))
-        return [name for name, value in costs if maximum - value <= tolerance * scale]
+        forward = backward = -math.inf
+        for stage in self.stages:
+            f, b = stage.pass_costs(start, end, recompute)
+            forward = max(forward, f)
+            backward = max(backward, b)
+        return forward, backward
 
-    def max_end(self, start: float, threshold: float, cap: float, index: int | None = None) -> float | None:
+    def within_limits(
+        self, start: float, end: float, limits: PassLimits, index: int | None = None
+    ) -> bool:
+        recompute = self._recompute(index)
+        for stage in self.stages:
+            if stage.forward_pass().cost(start, end) > limits.forward:
+                return False
+            if stage.backward_pass(recompute).cost(start, end) > limits.backward:
+                return False
+        return True
+
+    def pass_max_end(
+        self, start: float, limits: PassLimits, cap: float, index: int | None = None
+    ) -> float | None:
         recompute = self._recompute(index)
         upper = cap
         for stage in self.stages:
-            stage_upper = stage.max_end(start, threshold, cap, recompute)
-            if stage_upper is None:
-                return None
-            upper = min(upper, stage_upper)
+            for cost, limit in (
+                (stage.forward_pass(), limits.forward),
+                (stage.backward_pass(recompute), limits.backward),
+            ):
+                stage_upper = cost.max_end(start, limit, cap)
+                if stage_upper is None:
+                    return None
+                upper = min(upper, stage_upper)
         return upper
+
+    def pass_maxima(self, boundaries: tuple[float, ...] | list[float]) -> tuple[float, float]:
+        """``(max_{p,i} F_{p,i}, max_{p,i} B_{p,i})`` of a boundary vector."""
+        forward = backward = -math.inf
+        for index, (start, end) in enumerate(zip(boundaries, boundaries[1:])):
+            f, b = self.pass_costs(start, end, index)
+            forward = max(forward, f)
+            backward = max(backward, b)
+        return forward, backward
+
+    def objective(self, boundaries: tuple[float, ...] | list[float]) -> float:
+        forward, backward = self.pass_maxima(boundaries)
+        return forward + backward
+
+    def pass_lower_bounds(self) -> tuple[float, float]:
+        """Averaging lower bounds on ``max F`` and ``max B`` for any boundary vector."""
+        c = self.constraints
+        mean_length = c.sequence_length / c.chunk_count
+
+        def bound(cost: PassCost) -> float:
+            # Mean chunk cost; sum of s_i^2 is at least L^2 / N.
+            return (
+                cost.fixed
+                + cost.potential(c.sequence_length) / c.chunk_count
+                + cost.length_square * mean_length * mean_length
+            )
+
+        forward = max(bound(stage.forward_pass()) for stage in self.stages)
+        backward = max(bound(stage.backward_pass()) for stage in self.stages)
+        return forward, backward
+
+    def forward_is_zero(self) -> bool:
+        return all(stage.forward_pass().is_zero for stage in self.stages)
+
+    def backward_is_zero(self) -> bool:
+        if self.recompute is not None and self.recompute.keep_activations_chunks < self.constraints.chunk_count:
+            return all(stage.backward_pass(True).is_zero for stage in self.stages)
+        return all(stage.backward_pass().is_zero for stage in self.stages)
 
 
 @dataclass(frozen=True)
