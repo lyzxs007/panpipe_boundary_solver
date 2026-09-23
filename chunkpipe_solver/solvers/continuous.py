@@ -23,6 +23,11 @@ class ContinuousThresholdSolver(BoundarySolver):
         c = problem.constraints
         if c.alignment != 1:
             raise SolverError("continuous_threshold requires chunking alignment: 1; use grid_threshold")
+        if problem.recompute is not None:
+            raise SolverError(
+                "continuous_threshold does not support activation recomputation; "
+                "use grid_threshold or minimax_dp"
+            )
         rel_tol = float(options.get("relative_load_tolerance", 1e-10))
         abs_tol = float(options.get("absolute_load_tolerance", 1e-8))
         max_iterations = int(options.get("max_iterations", 200))

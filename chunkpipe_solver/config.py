@@ -48,6 +48,11 @@ def load_config(path: str | Path) -> InputConfig:
         if not isinstance(value, dict):
             raise ConfigError(f"{name} must be a mapping")
 
+    # ChunkPipe 激活重计算保留后缀 chunk 数；范围校验（<= chunk_count）在 builder 完成
+    keep = raw["training"].get("keep_activations_chunks")
+    if keep is not None and (isinstance(keep, bool) or not isinstance(keep, int) or keep < 0):
+        raise ConfigError("training.keep_activations_chunks must be a nonnegative integer")
+
     workload = raw["workload_model"]
     accounting = workload.get("accounting", {})
     if not isinstance(accounting, dict):

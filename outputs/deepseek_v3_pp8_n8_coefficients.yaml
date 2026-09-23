@@ -12,6 +12,9 @@ stages:
   linear: 14014218240.0
   pair: 917504.0
   routing: 0.0
+  forward_linear: 4671406080.0
+  forward_pair: 262144.0
+  forward_routing: 0.0
   metadata:
     decoder_range:
     - 0
@@ -27,6 +30,9 @@ stages:
   linear: 10535436288.0
   pair: 688128.0
   routing: 0.0
+  forward_linear: 3511812096.0
+  forward_pair: 196608.0
+  forward_routing: 0.0
   metadata:
     decoder_range:
     - 4
@@ -41,6 +47,9 @@ stages:
   linear: 14047248384.0
   pair: 917504.0
   routing: 0.0
+  forward_linear: 4682416128.0
+  forward_pair: 262144.0
+  forward_routing: 0.0
   metadata:
     decoder_range:
     - 7
@@ -55,6 +64,9 @@ stages:
   linear: 14047248384.0
   pair: 917504.0
   routing: 0.0
+  forward_linear: 4682416128.0
+  forward_pair: 262144.0
+  forward_routing: 0.0
   metadata:
     decoder_range:
     - 11
@@ -69,6 +81,9 @@ stages:
   linear: 14047248384.0
   pair: 917504.0
   routing: 0.0
+  forward_linear: 4682416128.0
+  forward_pair: 262144.0
+  forward_routing: 0.0
   metadata:
     decoder_range:
     - 15
@@ -83,6 +98,9 @@ stages:
   linear: 14047248384.0
   pair: 917504.0
   routing: 0.0
+  forward_linear: 4682416128.0
+  forward_pair: 262144.0
+  forward_routing: 0.0
   metadata:
     decoder_range:
     - 19
@@ -97,6 +115,9 @@ stages:
   linear: 14047248384.0
   pair: 917504.0
   routing: 0.0
+  forward_linear: 4682416128.0
+  forward_pair: 262144.0
+  forward_routing: 0.0
   metadata:
     decoder_range:
     - 23
@@ -111,6 +132,9 @@ stages:
   linear: 14047248384.0
   pair: 917504.0
   routing: 0.0
+  forward_linear: 4682416128.0
+  forward_pair: 262144.0
+  forward_routing: 0.0
   metadata:
     decoder_range:
     - 27
@@ -125,6 +149,9 @@ stages:
   linear: 14047248384.0
   pair: 917504.0
   routing: 0.0
+  forward_linear: 4682416128.0
+  forward_pair: 262144.0
+  forward_routing: 0.0
   metadata:
     decoder_range:
     - 31
@@ -139,6 +166,9 @@ stages:
   linear: 14047248384.0
   pair: 917504.0
   routing: 0.0
+  forward_linear: 4682416128.0
+  forward_pair: 262144.0
+  forward_routing: 0.0
   metadata:
     decoder_range:
     - 35
@@ -153,6 +183,9 @@ stages:
   linear: 14047248384.0
   pair: 917504.0
   routing: 0.0
+  forward_linear: 4682416128.0
+  forward_pair: 262144.0
+  forward_routing: 0.0
   metadata:
     decoder_range:
     - 39
@@ -167,6 +200,9 @@ stages:
   linear: 14047248384.0
   pair: 917504.0
   routing: 0.0
+  forward_linear: 4682416128.0
+  forward_pair: 262144.0
+  forward_routing: 0.0
   metadata:
     decoder_range:
     - 43
@@ -181,6 +217,9 @@ stages:
   linear: 14047248384.0
   pair: 917504.0
   routing: 0.0
+  forward_linear: 4682416128.0
+  forward_pair: 262144.0
+  forward_routing: 0.0
   metadata:
     decoder_range:
     - 47
@@ -195,6 +234,9 @@ stages:
   linear: 14047248384.0
   pair: 917504.0
   routing: 0.0
+  forward_linear: 4682416128.0
+  forward_pair: 262144.0
+  forward_routing: 0.0
   metadata:
     decoder_range:
     - 51
@@ -209,6 +251,9 @@ stages:
   linear: 14047248384.0
   pair: 917504.0
   routing: 0.0
+  forward_linear: 4682416128.0
+  forward_pair: 262144.0
+  forward_routing: 0.0
   metadata:
     decoder_range:
     - 55
@@ -223,6 +268,9 @@ stages:
   linear: 22338207744.0
   pair: 688128.0
   routing: 0.0
+  forward_linear: 7446069248.0
+  forward_pair: 196608.0
+  forward_routing: 0.0
   metadata:
     decoder_range:
     - 59
@@ -243,9 +291,13 @@ metadata:
   coefficient_source: static_graph
   layer_terms:
     mla: 1122631680.0
+    mla_forward: 374210560.0
     dense_attention_pair: 229376.0
+    dense_attention_pair_forward: 65536.0
     dense_mlp: 2378170368.0
     moe_mlp: 2389180416.0
+    dense_mlp_forward: 792723456.0
+    moe_mlp_forward: 796393472.0
     effective_topk: 0.0
   pipeline_decoder_boundaries:
   - 0
@@ -405,3 +457,6 @@ metadata:
       modules:
       - mtp x1
       - output_logits
+recompute:
+  keep_activations_chunks: 0
+  recompute_chunk_count: 8

@@ -134,9 +134,17 @@ MoE 层分布来自模型配置本身，不做猜测：`moe_layer_freq` 支持�
 
 只有当（虚拟）阶段实际放置了 MTP 层且 `accounting.include_mtp: true` 时才计入 MTP 代价；没有 MTP 的配置和阶段完全不受影响。计入时，MTP block 按“一个 decoder 层 + MTP 专有拼接投影（`12*hidden^2`）”记账，因此它同时贡献 `linear`、位置相关的 `pair` 和（MoE 时的）`routing`，而不是只加线性项。两个结构性假设写在 `_mtp_block_cost` 的 docstring 中：FFN 类型跟随最后一个 decoder 层；架构存在 Indexer 时 MTP block 自己拥有 Indexer，因为它在自己的偏移位置上做注意力，无法复用 decoder 栈通过 IndexShare 算出的索引。
 
+### 激活重计算（Activation Recomputation）
+
+`training.keep_activations_chunks: R` 声明 ChunkPipe 的激活重计算策略：最后 `R` 个 chunk 保留激活，前 `chunk_count - R` 个 chunk 在反向时重跑一次前向。缺省（不配置）或 `R == chunk_count` 表示完全不重算，结果与旧行为 bit-exact 一致；`R = 0` 表示所有 chunk 都重算。
+
+重算只对"被重算的 chunk"额外叠加一次前向 FLOPs（`forward_linear/forward_pair/forward_routing`）。这些值是相应 GEMM 的**精确前向 FLOPs**（如注意力 core 的 `2·M·N·K`、MLP 的 up/gate/down 三次 GEMM），不是对 fwd+bwd 总量的比例估计；合并系数 `linear/pair/routing` 仍是前向+反向总量，保持不变。预声明路径可直接在 `coefficient_overrides.stages[*]` 里写 `forward_linear/forward_pair/forward_routing`；静态路径由 builder 从模型结构精确计算。
+
+支持重算的求解器是 `grid_threshold` 与 `minimax_dp`（chunk 序号进入代价函数，chunk 不再同质）；`closed_form` 与 `continuous_threshold` 在配置了重算时直接拒绝，并提示改用前两者。
+
 ### 预声明 stage 系数
 
-`coefficient_source: predeclared`（兼容旧名称 `predeclared_override`）直接读取每个 stage 的 `fixed/linear/pair/routing`。该路径不要求模型加载器、模型 YAML 或 LoongForge 字段，适合复现实验、文档反推或接入其他解析模型；stage 数必须与 PP 一致。
+`coefficient_source: predeclared`（兼容旧名称 `predeclared_override`）直接读取每个 stage 的 `fixed/linear/pair/routing`（以及可选的 `forward_linear/forward_pair/forward_routing`）。该路径不要求模型加载器、模型 YAML 或 LoongForge 字段，适合复现实验、文档反推或接入其他解析模型；stage 数必须与 PP 一致。
 
 ### 模型与注意力结构
 
@@ -295,7 +303,7 @@ python3 -m compileall -q chunkpipe_solver tests
 
 ## 当前边界
 
-- 只支持 `training.phase: pretrain`，不建模激活重计算。
+- 只支持 `training.phase: pretrain`。激活重计算以 `training.keep_activations_chunks` 建模（精确前向 FLOPs 叠加），仅 `grid_threshold`/`minimax_dp` 支持。
 - 当前目标是 chunk-stage 绝对负载 minimax，不是完整 flow-shop completion-time 优化。
 - 内置静态模型适配器目前只有 LoongForge；注意力 provider 已按 MHA/GQA/MLA、Dense/Sparse Core 和 Indexer 能力解耦，其他框架可注册适配器或直接使用预声明系数。
 - PP/VPP decoder 分层由输入显式给定（`decoder_layer_boundaries` 或 `pipeline-model-parallel-layout`）或均匀生成；本工具不优化流水层边界。

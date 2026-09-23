@@ -7,7 +7,7 @@ from typing import Any
 from .adapters import create_model_adapter
 from .coefficients import LayerCoefficients, build_layer_coefficients
 from .config import InputConfig
-from .domain import ChunkConstraints, StageCost, WorkloadProblem
+from .domain import ChunkConstraints, RecomputePolicy, StageCost, WorkloadProblem
 from .errors import ConfigError
 from .layout import VirtualStage, build_virtual_stages_from_layout
 
@@ -21,31 +21,43 @@ _MOE_TERM_RE = re.compile(r"^\[([\d\s,]*)\](?:\s*\*\s*(\d+))?$")
 
 
 def build_static_problem(config: InputConfig) -> WorkloadProblem:
+    # 从配置中取出各功能分区，便于后续独立读取
     training = config.section("training")
     parallel = config.section("parallel")
     workload = config.section("workload_model")
     chunking = config.section("chunking")
+    # execution_semantics 为可选项，缺省时用空字典占位
     execution = config.raw.get("execution_semantics", {})
     if not isinstance(execution, dict):
         raise ConfigError("execution_semantics must be a mapping")
 
+    # 当前解析模型仅支持 pretrain 阶段
     if training.get("phase") != "pretrain":
         raise ConfigError("the current analytic model supports training.phase: pretrain only")
-    if training.get("activation_recomputation", False):
-        raise ConfigError("activation recomputation is outside the workload model")
+    # 布尔形式的激活重计算开关不再支持；请改用 training.keep_activations_chunks
+    if training.get("activation_recomputation") is True:
+        raise ConfigError(
+            "boolean activation_recomputation is unsupported; set "
+            "training.keep_activations_chunks instead (chunk_count keeps every activation, "
+            "0 recomputes every chunk)"
+        )
+    # 目标度量单位，只允许 flops 或 equivalent_flops
     objective_unit = str(workload.get("objective_unit", "flops"))
     if objective_unit not in {"flops", "equivalent_flops"}:
         raise ConfigError("workload_model.objective_unit must be flops or equivalent_flops")
 
+    # 系数来源决定 stage 数据是从静态图计算还是使用预声明覆盖值
     coefficient_source = str(
         workload.get("accounting", {}).get("coefficient_source", "static_graph")
     )
+    # 预置默认值，两条分支中未被赋值的字段仍保持有效
     model: dict[str, Any] = {}
     layer_terms: dict[str, float] = {}
     capabilities: dict[str, str] = {}
     pipeline_meta: dict[str, Any] | None = None
     adapter = None
     if coefficient_source == "static_graph":
+        # 静态图路径需要通过 loader 加载模型并由适配器解析
         model_section = config.section("model")
         loader = model_section.get("loader")
         if not isinstance(loader, str) or not loader:
@@ -54,31 +66,40 @@ def build_static_problem(config: InputConfig) -> WorkloadProblem:
             )
         adapter = create_model_adapter(loader)
         model = adapter.load_model(config)
+        # 依据并行配置划分虚拟 stage 并得到 decoder 层边界
         virtual_stages, layout_spec = _resolve_virtual_stages(parallel, model)
         boundaries = _decoder_boundaries_of(virtual_stages)
+        # 校验划分边界是否与模型结构兼容
         adapter.validate_partition(boundaries, model)
         architecture = config.raw.get("architecture", {})
         if not isinstance(architecture, dict):
             raise ConfigError("architecture must be a mapping")
+        # 计算每层系数，用于估算各 stage 的工作负载
         coefficients = build_layer_coefficients(
             model, parallel, execution, workload, architecture
         )
         stages = _build_stages(
             virtual_stages, model, coefficients, adapter, workload, parallel
         )
+        # 保留系数明细与注意力能力信息，供 metadata 输出
         layer_terms = coefficients.terms
         capabilities = coefficients.attention_capabilities
         pipeline_meta = _pipeline_metadata(parallel, virtual_stages, layout_spec)
     elif coefficient_source in _PREDECLARED_SOURCES:
+        # 覆盖路径直接使用预声明的 stage 值，跳过模型加载
         stages = _override_stages(workload, coefficient_source)
         pp = int(parallel.get("pipeline_parallel", len(stages)))
+        # 覆盖的 stage 数必须与流水线并行度一致
         if len(stages) != pp:
             raise ConfigError("coefficient override stage count must equal pipeline_parallel")
         boundaries = _optional_pipeline_boundaries(parallel, pp)
     else:
         raise ConfigError(f"unsupported coefficient source: {coefficient_source!r}")
 
+    # 汇总切分约束与元数据，仅在对应信息存在时才写入 metadata
     constraints = _constraints(chunking, training, model, parallel)
+    # 解析 ChunkPipe 激活重计算策略（None 表示不重算，与旧行为一致）
+    recompute = _recompute_policy(training, constraints.chunk_count)
     metadata: dict[str, Any] = {
         "model_source": model.get("_source_path"),
         "objective_unit": objective_unit,
@@ -91,13 +112,36 @@ def build_static_problem(config: InputConfig) -> WorkloadProblem:
         metadata["attention_capabilities"] = capabilities
     if pipeline_meta is not None:
         metadata["pipeline"] = pipeline_meta
+    # 构造问题对象并做自检后返回
     problem = WorkloadProblem(
         constraints=constraints,
         stages=tuple(stages),
         metadata=metadata,
+        recompute=recompute,
     )
     problem.validate()
     return problem
+
+
+def _recompute_policy(training: dict[str, Any], chunk_count: int) -> RecomputePolicy | None:
+    """Parse ``training.keep_activations_chunks`` into a recompute policy.
+
+    ``None`` means no recomputation. ``keep_activations_chunks == chunk_count``
+    keeps every activation and is normalized to ``None``; ``0`` recomputes every
+    chunk.
+    """
+    value = training.get("keep_activations_chunks")
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ConfigError("training.keep_activations_chunks must be a nonnegative integer")
+    if value > chunk_count:
+        raise ConfigError(
+            f"training.keep_activations_chunks ({value}) exceeds chunk_count ({chunk_count})"
+        )
+    if value == chunk_count:
+        return None
+    return RecomputePolicy(keep_activations_chunks=value)
 
 
 def _resolve_virtual_stages(
@@ -287,6 +331,7 @@ def _build_stages(
     stages: list[StageCost] = []
     for vstage in virtual_stages:
         linear = pair = routing_delta = 0.0
+        forward_linear = forward_pair = forward_routing = 0.0
         owners = moe_layers = 0
         for layer in range(vstage.decoder_start, vstage.decoder_end):
             owner = adapter.indexer_owner(layer, model) if has_indexer else False
@@ -296,16 +341,29 @@ def _build_stages(
             if is_moe:
                 linear += coefficients.moe_owner_linear if owner else coefficients.moe_skip_linear
                 routing_delta += coefficients.moe_routing_delta
+                forward_linear += (
+                    coefficients.moe_owner_linear_forward
+                    if owner else coefficients.moe_skip_linear_forward
+                )
+                forward_routing += coefficients.moe_routing_delta_forward
             else:
                 if has_indexer and not owner:
                     raise ConfigError("dense DSA layer without an IndexShare owner is unsupported")
                 linear += coefficients.dense_owner_linear if owner else coefficients.dense_linear
+                forward_linear += (
+                    coefficients.dense_owner_linear_forward
+                    if owner else coefficients.dense_linear_forward
+                )
             pair += coefficients.core_pair
+            forward_pair += coefficients.core_pair_forward
             if owner:
                 pair += coefficients.owner_pair
+                forward_pair += coefficients.owner_pair_forward
         stages.append(StageCost(
             name=_stage_name(vstage, vpp), fixed=0.0, linear=linear, pair=pair,
             routing=routing_delta,
+            forward_linear=forward_linear, forward_pair=forward_pair,
+            forward_routing=forward_routing,
             metadata={
                 "decoder_range": [vstage.decoder_start, vstage.decoder_end],
                 "pp_rank": vstage.pp_rank,
@@ -403,17 +461,24 @@ def _add_stage_modules(
     )
     for position, vstage in enumerate(virtual_stages):
         linear = pair = routing = 0.0
+        forward_linear = forward_pair = forward_routing = 0.0
         audit: dict[str, float] = {}
         if include_logits and vstage.loss:
+            # 输出 logits 的 fwd+bwd 为 6*H*V，forward 为裸 GEMM 2*H*V
             linear += 6 * hidden * vocab * (total_mtp + 1)
+            forward_linear += 2 * hidden * vocab * (total_mtp + 1)
         # Stages without MTP blocks are left untouched; MTP is never assumed.
         if include_mtp and vstage.mtp_layers:
-            block_linear, block_pair, block_routing = _mtp_block_cost(
-                vstage.mtp_layers, hidden, coefficients, moe_pattern, has_indexer
-            )
+            (
+                block_linear, block_pair, block_routing,
+                block_forward_linear, block_forward_pair, block_forward_routing,
+            ) = _mtp_block_cost(vstage.mtp_layers, hidden, coefficients, moe_pattern, has_indexer)
             linear += block_linear
             pair += block_pair
             routing += block_routing
+            forward_linear += block_forward_linear
+            forward_pair += block_forward_pair
+            forward_routing += block_forward_routing
             audit["stage_mtp_linear"] = block_linear
             audit["stage_mtp_pair"] = block_pair
         if not (linear or pair or routing):
@@ -422,6 +487,9 @@ def _add_stage_modules(
         stages[position] = StageCost(
             name=old.name, fixed=old.fixed, linear=old.linear + linear,
             pair=old.pair + pair, routing=old.routing + routing,
+            forward_linear=old.forward_linear + forward_linear,
+            forward_pair=old.forward_pair + forward_pair,
+            forward_routing=old.forward_routing + forward_routing,
             metadata={**old.metadata, "stage_module_linear": linear, **audit},
         )
 
@@ -429,8 +497,9 @@ def _add_stage_modules(
 def _mtp_block_cost(
     count: int, hidden: int, coefficients: LayerCoefficients,
     moe_pattern: list[bool], has_indexer: bool,
-) -> tuple[float, float, float]:
-    """Interval cost of ``count`` MTP blocks as ``(linear, pair, routing)``.
+) -> tuple[float, float, float, float, float, float]:
+    """Interval cost of ``count`` MTP blocks as ``(linear, pair, routing,
+    forward_linear, forward_pair, forward_routing)``.
 
     An MTP block is a decoder layer plus the MTP-specific projection of the
     concatenated previous hidden state and next embedding, so it carries the same
@@ -447,17 +516,36 @@ def _mtp_block_cost(
         layer_linear = (
             coefficients.moe_owner_linear if has_indexer else coefficients.moe_skip_linear
         )
+        layer_forward_linear = (
+            coefficients.moe_owner_linear_forward
+            if has_indexer else coefficients.moe_skip_linear_forward
+        )
         routing = coefficients.moe_routing_delta
+        forward_routing = coefficients.moe_routing_delta_forward
     else:
         layer_linear = (
             coefficients.dense_owner_linear if has_indexer else coefficients.dense_linear
         )
+        layer_forward_linear = (
+            coefficients.dense_owner_linear_forward
+            if has_indexer else coefficients.dense_linear_forward
+        )
         routing = 0.0
+        forward_routing = 0.0
     pair = coefficients.core_pair + (coefficients.owner_pair if has_indexer else 0.0)
+    forward_pair = coefficients.core_pair_forward + (
+        coefficients.owner_pair_forward if has_indexer else 0.0
+    )
+    # MTP 拼接投影：fwd+bwd 为 12*hidden^2（3 * 4*hidden^2），forward 为裸 4*hidden^2
+    concat_merged = 12 * hidden ** 2
+    concat_forward = 4 * hidden ** 2
     return (
-        count * (layer_linear + 12 * hidden ** 2),
+        count * (layer_linear + concat_merged),
         count * pair,
         count * routing,
+        count * (layer_forward_linear + concat_forward),
+        count * forward_pair,
+        count * forward_routing,
     )
 
 
@@ -481,7 +569,11 @@ def _override_stages(workload: dict[str, Any], source: str) -> list[StageCost]:
         result.append(StageCost(
             name=str(value.get("name", f"stage_{index}")), fixed=float(value.get("fixed", 0)),
             linear=float(value["linear"]), pair=float(value["pair"]),
-            routing=float(value.get("routing", 0)), metadata={"source": source},
+            routing=float(value.get("routing", 0)),
+            forward_linear=float(value.get("forward_linear", 0)),
+            forward_pair=float(value.get("forward_pair", 0)),
+            forward_routing=float(value.get("forward_routing", 0)),
+            metadata={"source": source},
         ))
     return result
 
