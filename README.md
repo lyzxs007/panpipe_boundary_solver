@@ -31,14 +31,16 @@
 
 ## 工作量对象
 
-每个流水 stage 由 `StageCost(fixed, linear, pair, routing, forward_fixed, forward_linear, forward_pair, forward_routing)` 表示。`fixed/linear/pair/routing` 是前向+反向总量，`forward_*` 是其中的前向部分，反向部分是两者之差。区间 `[x,y]` 上每一类代价都是同一形式：
+每个流水 stage 由 `StageCost(fixed, linear, pair, routing, forward_fixed, forward_linear, forward_pair, forward_routing, length_square, forward_length_square)` 表示。`fixed/linear/pair/routing/length_square` 是前向+反向总量，`forward_*` 是其中的前向部分，反向部分是两者之差。区间 `[x,y]` 上每一类代价都是同一形式：
 
 ```text
-C_p(x,y) = O_p + Phi_p(y) - Phi_p(x) + Delta_p * sqrt(y-x)
+C_p(x,y) = O_p + Phi_p(y) - Phi_p(x) + Q_p (y-x)^2 + Delta_p * sqrt(y-x)
 Phi_p(z) = (A_p + B_p/2)z + B_p z^2/2
 ```
 
 用总量系数得到 `T_p`，用前向系数得到 `F_p`，用差值得到 `B_p = T_p - F_p`。DSA 的 Indexer 打分项只有前向，因此 `F:B` 随 Chunk 位置变化。
+
+`Q_p`（`length_square`）是 TP 组内 Indexer 瓶颈 rank 的附加项。fused DSA 路径在 TP 组内按序列连续切分 chunk 的 query 行，rank 越大前缀越长，chunk 的完成时间取最后一个 rank。按 TP 组总量计价，该 rank 的因果对数比 `pair` 计数多 `(1-1/TP)/2 · s^2`，因此 `Q_p = (1-1/TP)/2 · Indexer pair 系数`（decoder 层 Indexer 与 MTP block 的 Indexer 之和），只属于前向。`parallel.tensor_parallel` 为 1 或缺省时 `Q_p = 0`。Sparse Core Attention 每行代价被 top-k 封顶、权重 GEMM 按 head/hidden 切分，两者在 rank 间均衡，不产生该项。推导与代码依据见设计文档 §8.5。
 
 问题目标是：
 
@@ -148,7 +150,7 @@ MoE 层分布来自模型配置本身，不做猜测：`moe_layer_freq` 支持�
 
 ### 预声明 stage 系数
 
-`coefficient_source: predeclared`（也接受 `predeclared_override`）直接读取每个 stage 的 `fixed/linear/pair/routing`（以及可选的 `forward_fixed/forward_linear/forward_pair/forward_routing`，缺省为 0，即整段代价都算作反向）。该路径不要求模型加载器、模型 YAML 或 LoongForge 字段，适合复现实验、文档反推或接入其他解析模型；stage 数必须与 PP 一致。
+`coefficient_source: predeclared`（也接受 `predeclared_override`）直接读取每个 stage 的 `fixed/linear/pair/routing`（以及可选的 `forward_fixed/forward_linear/forward_pair/forward_routing`，缺省为 0，即整段代价都算作反向）。TP 瓶颈 rank 项不会自动推导，需要时用可选的 `length_square/forward_length_square` 直接给出。该路径不要求模型加载器、模型 YAML 或 LoongForge 字段，适合复现实验、文档反推或接入其他解析模型；stage 数必须与 PP 一致。
 
 ### 模型与注意力结构
 
@@ -311,6 +313,7 @@ python3 -m compileall -q chunkpipe_solver tests
 - 只支持 `training.phase: pretrain`。激活重计算以 `training.keep_activations_chunks` 建模（重跑的前向计入反向），仅 `grid_threshold`/`minimax_dp` 支持。
 - 目标是 `max F + max B`，只让切分后的 chunk 计算均衡；PP stage 之间的不均衡由层切分决定，本工具不处理，也不做完整 flow-shop completion-time 优化。
 - 不含显存约束；单个 chunk 过大时通过增大 `chunk_count` 解决。
+- TP 按 fused DSA 路径（Indexer 按序列切分）建模；Megatron 原生 `dsa.py` 在每个 TP rank 重复计算 Indexer 的执行方式不在模型内。
 - 内置静态模型适配器目前只有 LoongForge；注意力 provider 已按 MHA/GQA/MLA、Dense/Sparse Core 和 Indexer 能力解耦，其他框架可注册适配器或直接使用预声明系数。
 - PP/VPP decoder 分层由输入显式给定（`decoder_layer_boundaries` 或 `pipeline-model-parallel-layout`）或均匀生成；本工具不优化流水层边界。
 - 固定 chunk 数是 v1 契约；不规则合法边界集合或跨 chunk 历史约束需要新的状态空间求解器。

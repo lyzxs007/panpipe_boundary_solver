@@ -42,12 +42,15 @@ def _random_stage(rng: random.Random, name: str) -> StageCost:
     pair = rng.choice([0.0, rng.uniform(0.01, 0.4)])
     routing = rng.choice([0.0, rng.uniform(0.0, 2.0)])
     fixed = rng.choice([0.0, rng.uniform(0.0, 1.0)])
+    square = rng.choice([0.0, rng.uniform(0.0, 0.3)])
     return StageCost(
         name, fixed, linear, pair, routing,
         forward_fixed=fixed * rng.uniform(0.0, 1.0),
         forward_linear=linear * rng.uniform(0.2, 0.5),
         forward_pair=pair * rng.uniform(0.3, 1.0),
         forward_routing=routing * rng.uniform(0.2, 0.5),
+        length_square=square,
+        forward_length_square=square * rng.uniform(0.3, 1.0),
     )
 
 
@@ -93,8 +96,27 @@ class ForwardBackwardObjectiveTest(unittest.TestCase):
         self.assertEqual(grid.metadata["forward_max"], forward)
         self.assertEqual(grid.metadata["backward_max"], backward)
 
+    def test_length_square_cost_and_max_end(self) -> None:
+        stage = StageCost("p0", 0.5, 2.0, 0.25, length_square=0.75, forward_length_square=0.75)
+        forward = stage.forward_pass()
+        self.assertAlmostEqual(forward.cost(3.0, 7.0), 0.75 * 16)
+        self.assertAlmostEqual(stage.cost(3.0, 7.0), 0.5 + 2.0 * 4 + 0.25 * 4 * 11 / 2 + 0.75 * 16)
+        self.assertTrue(stage.backward_pass().length_square == 0.0)
+        for start, end in ((0.0, 5.0), (3.0, 7.0), (100.0, 131.0)):
+            threshold = stage.cost(start, end)
+            self.assertAlmostEqual(stage.total_pass().max_end(start, threshold, 1e6), end)
+
+    def test_lower_bound_holds_with_length_square(self) -> None:
+        rng = random.Random(7)
+        for case in range(40):
+            stages = tuple(_random_stage(rng, f"p{index}") for index in range(rng.randint(1, 3)))
+            problem = WorkloadProblem(ChunkConstraints(12, 3, 1, 1, 12), stages)
+            forward, backward = problem.pass_lower_bounds()
+            with self.subTest(case=case):
+                self.assertLessEqual(forward + backward, _brute_force(problem) * (1 + 1e-12) + 1e-12)
+
     def test_forward_part_cannot_exceed_total(self) -> None:
-        for field in ("forward_fixed", "forward_linear", "forward_pair", "forward_routing"):
+        for field in ("forward_fixed", "forward_linear", "forward_pair", "forward_routing", "forward_length_square"):
             with self.subTest(field=field):
                 with self.assertRaisesRegex(ConfigError, field):
                     StageCost("p0", 1.0, 1.0, 1.0, 1.0, **{field: 2.0})

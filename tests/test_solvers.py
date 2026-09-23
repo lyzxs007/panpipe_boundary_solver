@@ -97,7 +97,7 @@ class SolverTest(unittest.TestCase):
         dp = MinimaxDPSolver().solve(problem, {"max_grid_states": 1000})
         self.assertEqual(grid.objective, dp.objective)
 
-    def test_grid_recovers_endpoint_lost_by_inverse_rounding(self) -> None:
+    def test_grid_reaches_exact_endpoint_at_large_offset(self) -> None:
         stage = StageCost(
             "p0",
             8.022650611681835,
@@ -109,7 +109,7 @@ class SolverTest(unittest.TestCase):
         threshold = stage.cost(start, end)
         solver = GridThresholdSolver()
         maximum = stage.backward_pass().max_end(start, threshold, end + 100)
-        self.assertLess(maximum, end)
+        self.assertLessEqual(abs(maximum - end), 1.0)
         synthetic = WorkloadProblem(
             ChunkConstraints(end - start, 1, 1, 1, end - start),
             (StageCost("shifted", stage.fixed, stage.linear + stage.pair * start, stage.pair),),

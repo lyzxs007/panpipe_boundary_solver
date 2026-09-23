@@ -3,8 +3,11 @@ from __future__ import annotations
 import unittest
 from pathlib import Path
 
-from chunkpipe_solver.builder import _add_stage_modules, _moe_pattern
+import copy
+
+from chunkpipe_solver.builder import _add_stage_modules, _moe_pattern, build_static_problem
 from chunkpipe_solver.coefficients import LayerCoefficients
+from chunkpipe_solver.config import InputConfig, load_yaml
 from chunkpipe_solver.domain import StageCost
 from chunkpipe_solver.errors import ConfigError
 from chunkpipe_solver.layout import VirtualStage
@@ -36,6 +39,22 @@ class BuilderTest(unittest.TestCase):
             [32768, 16384, 16384, 16384, 24576, 24576, 24576, 24576],
         )
         self.assertEqual(problem.constraints.min_chunk_tokens, 4096)
+
+    def test_tp_indexer_skew_follows_last_rank(self) -> None:
+        path = ROOT / "examples/glm5_2_pp8_n8.yaml"
+        raw = load_yaml(path)
+        self.assertEqual(raw["parallel"]["tensor_parallel"], 8)
+        problem = build_static_problem(InputConfig(path, raw))
+        for stage in problem.stages:
+            # Indexer pairs (MTP included) are the whole pair term here; skew is (1 - 1/8) / 2.
+            self.assertEqual(stage.length_square, stage.pair * 7 / 16)
+            self.assertEqual(stage.forward_length_square, stage.forward_pair * 7 / 16)
+        single = copy.deepcopy(raw)
+        single["parallel"]["tensor_parallel"] = 1
+        flat = build_static_problem(InputConfig(path, single))
+        self.assertTrue(all(stage.length_square == 0.0 for stage in flat.stages))
+        self.assertEqual([s.pair for s in flat.stages], [s.pair for s in problem.stages])
+        self.assertEqual([s.linear for s in flat.stages], [s.linear for s in problem.stages])
 
     def test_mtp_block_carries_a_position_dependent_pair_term(self) -> None:
         problem = build_problem(ROOT / "examples/glm5_2_pp8_n8.yaml")

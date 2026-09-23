@@ -27,10 +27,12 @@ def problem_snapshot(problem: WorkloadProblem) -> dict[str, Any]:
                 "linear": stage.linear,
                 "pair": stage.pair,
                 "routing": stage.routing,
+                "length_square": stage.length_square,
                 "forward_fixed": stage.forward_fixed,
                 "forward_linear": stage.forward_linear,
                 "forward_pair": stage.forward_pair,
                 "forward_routing": stage.forward_routing,
+                "forward_length_square": stage.forward_length_square,
                 "metadata": stage.metadata,
             }
             for stage in problem.stages

@@ -12,7 +12,8 @@ from .errors import ConfigError, InfeasibleError
 class PassCost:
     """Interval cost of one pass (forward or backward) on one stage.
 
-    ``cost(x, y) = fixed + (linear + pair/2)(y-x) + pair (y-x)(x+y)/2 + routing sqrt(y-x)``.
+    ``cost(x, y) = fixed + (linear + pair/2)(y-x) + pair (y-x)(x+y)/2
+    + length_square (y-x)^2 + routing sqrt(y-x)``.
     With nonnegative coefficients it increases in ``y`` and decreases in ``x``.
     """
 
@@ -20,6 +21,7 @@ class PassCost:
     linear: float
     pair: float
     routing: float = 0.0
+    length_square: float = 0.0
 
     @property
     def potential_linear(self) -> float:
@@ -28,19 +30,12 @@ class PassCost:
     def potential(self, position: float) -> float:
         return self.potential_linear * position + self.pair * position * position / 2.0
 
-    def inverse_potential(self, value: float) -> float:
-        if value < 0:
-            raise ValueError("potential value must be nonnegative")
-        c = self.potential_linear
-        if self.pair == 0:
-            if c == 0:
-                return math.inf
-            return value / c
-        return 2.0 * value / (c + math.sqrt(c * c + 2.0 * self.pair * value))
-
     @property
     def is_zero(self) -> bool:
-        return self.fixed == 0 and self.linear == 0 and self.pair == 0 and self.routing == 0
+        return (
+            self.fixed == 0 and self.linear == 0 and self.pair == 0
+            and self.routing == 0 and self.length_square == 0
+        )
 
     def cost(self, start: float, end: float) -> float:
         length = end - start
@@ -50,6 +45,7 @@ class PassCost:
             self.fixed
             + (self.linear + self.pair / 2.0) * length
             + self.pair * length * (start + end) / 2.0
+            + self.length_square * length * length
             + self.routing * math.sqrt(length)
         )
         return value if math.isfinite(value) else math.inf
@@ -59,11 +55,18 @@ class PassCost:
             return None
         if self.cost(start, cap) <= threshold:
             return cap
-        if self.linear == 0 and self.pair == 0 and self.routing == 0:
+        if self.linear == 0 and self.pair == 0 and self.routing == 0 and self.length_square == 0:
             return cap
         if self.routing == 0:
-            target = self.potential(start) + threshold - self.fixed
-            return min(cap, self.inverse_potential(target))
+            # cost(start, start + s) - fixed = a s^2 + b s, solved for s without cancellation.
+            a = self.pair / 2.0 + self.length_square
+            b = self.potential_linear + self.pair * start
+            budget = threshold - self.fixed
+            if a == 0:
+                length = budget / b
+            else:
+                length = 2.0 * budget / (b + math.sqrt(b * b + 4.0 * a * budget))
+            return min(cap, start + length)
         low = start
         high = cap
         for _ in range(80):
@@ -94,17 +97,20 @@ class StageCost:
     forward_pair: float = 0.0
     forward_routing: float = 0.0
     forward_fixed: float = 0.0
+    length_square: float = 0.0
+    forward_length_square: float = 0.0
     metadata: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         for name in (
-            "fixed", "linear", "pair", "routing",
+            "fixed", "linear", "pair", "routing", "length_square",
             "forward_fixed", "forward_linear", "forward_pair", "forward_routing",
+            "forward_length_square",
         ):
             value = getattr(self, name)
             if not math.isfinite(value) or value < 0:
                 raise ConfigError(f"stage {self.name}: {name} must be finite and nonnegative")
-        for name in ("fixed", "linear", "pair", "routing"):
+        for name in ("fixed", "linear", "pair", "routing", "length_square"):
             if getattr(self, f"forward_{name}") > getattr(self, name):
                 raise ConfigError(
                     f"stage {self.name}: forward_{name} exceeds the forward+backward total {name}"
@@ -112,19 +118,24 @@ class StageCost:
 
     @cached_property
     def _passes(self) -> tuple[PassCost, PassCost, PassCost, PassCost]:
-        total = PassCost(self.fixed, self.linear, self.pair, self.routing)
-        forward = PassCost(self.forward_fixed, self.forward_linear, self.forward_pair, self.forward_routing)
+        total = PassCost(self.fixed, self.linear, self.pair, self.routing, self.length_square)
+        forward = PassCost(
+            self.forward_fixed, self.forward_linear, self.forward_pair,
+            self.forward_routing, self.forward_length_square,
+        )
         backward = PassCost(
             self.fixed - self.forward_fixed,
             self.linear - self.forward_linear,
             self.pair - self.forward_pair,
             self.routing - self.forward_routing,
+            self.length_square - self.forward_length_square,
         )
         recomputed_total = PassCost(
             self.fixed + self.forward_fixed,
             self.linear + self.forward_linear,
             self.pair + self.forward_pair,
             self.routing + self.forward_routing,
+            self.length_square + self.forward_length_square,
         )
         return forward, backward, total, recomputed_total
 
@@ -286,14 +297,18 @@ class WorkloadProblem:
     def pass_lower_bounds(self) -> tuple[float, float]:
         """Averaging lower bounds on ``max F`` and ``max B`` for any boundary vector."""
         c = self.constraints
-        forward = max(
-            stage.forward_pass().fixed + stage.forward_pass().potential(c.sequence_length) / c.chunk_count
-            for stage in self.stages
-        )
-        backward = max(
-            stage.backward_pass().fixed + stage.backward_pass().potential(c.sequence_length) / c.chunk_count
-            for stage in self.stages
-        )
+        mean_length = c.sequence_length / c.chunk_count
+
+        def bound(cost: PassCost) -> float:
+            # Mean chunk cost; sum of s_i^2 is at least L^2 / N.
+            return (
+                cost.fixed
+                + cost.potential(c.sequence_length) / c.chunk_count
+                + cost.length_square * mean_length * mean_length
+            )
+
+        forward = max(bound(stage.forward_pass()) for stage in self.stages)
+        backward = max(bound(stage.backward_pass()) for stage in self.stages)
         return forward, backward
 
     def forward_is_zero(self) -> bool:

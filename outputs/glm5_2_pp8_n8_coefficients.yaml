@@ -12,10 +12,12 @@ stages:
   linear: 48562176000.0
   pair: 32768.0
   routing: 0.0
+  length_square: 14336.0
   forward_fixed: 0.0
   forward_linear: 15216934912.0
   forward_pair: 32768.0
   forward_routing: 0.0
+  forward_length_square: 14336.0
   metadata:
     decoder_range:
     - 0
@@ -31,10 +33,12 @@ stages:
   linear: 40417886208.0
   pair: 16384.0
   routing: 0.0
+  length_square: 7168.0
   forward_fixed: 0.0
   forward_linear: 12702187520.0
   forward_pair: 16384.0
   forward_routing: 0.0
+  forward_length_square: 7168.0
   metadata:
     decoder_range:
     - 10
@@ -49,10 +53,12 @@ stages:
   linear: 40417886208.0
   pair: 16384.0
   routing: 0.0
+  length_square: 7168.0
   forward_fixed: 0.0
   forward_linear: 12702187520.0
   forward_pair: 16384.0
   forward_routing: 0.0
+  forward_length_square: 7168.0
   metadata:
     decoder_range:
     - 18
@@ -67,10 +73,12 @@ stages:
   linear: 40417886208.0
   pair: 16384.0
   routing: 0.0
+  length_square: 7168.0
   forward_fixed: 0.0
   forward_linear: 12702187520.0
   forward_pair: 16384.0
   forward_routing: 0.0
+  forward_length_square: 7168.0
   metadata:
     decoder_range:
     - 26
@@ -85,10 +93,12 @@ stages:
   linear: 60626829312.0
   pair: 24576.0
   routing: 0.0
+  length_square: 10752.0
   forward_fixed: 0.0
   forward_linear: 19053281280.0
   forward_pair: 24576.0
   forward_routing: 0.0
+  forward_length_square: 10752.0
   metadata:
     decoder_range:
     - 34
@@ -103,10 +113,12 @@ stages:
   linear: 60626829312.0
   pair: 24576.0
   routing: 0.0
+  length_square: 10752.0
   forward_fixed: 0.0
   forward_linear: 19053281280.0
   forward_pair: 24576.0
   forward_routing: 0.0
+  forward_length_square: 10752.0
   metadata:
     decoder_range:
     - 46
@@ -121,10 +133,12 @@ stages:
   linear: 60626829312.0
   pair: 24576.0
   routing: 0.0
+  length_square: 10752.0
   forward_fixed: 0.0
   forward_linear: 19053281280.0
   forward_pair: 24576.0
   forward_routing: 0.0
+  forward_length_square: 10752.0
   metadata:
     decoder_range:
     - 58
@@ -139,10 +153,12 @@ stages:
   linear: 57452003328.0
   pair: 24576.0
   routing: 0.0
+  length_square: 10752.0
   forward_fixed: 0.0
   forward_linear: 18280218624.0
   forward_pair: 24576.0
   forward_routing: 0.0
+  forward_length_square: 10752.0
   metadata:
     decoder_range:
     - 70
@@ -173,6 +189,7 @@ metadata:
     moe_mlp: 2047868928.0
     dense_mlp_forward: 452984832.0
     moe_mlp_forward: 682622976.0
+  tensor_parallel: 8
   pipeline_decoder_boundaries:
   - 0
   - 10
