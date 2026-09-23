@@ -45,7 +45,7 @@ training:
   precision: bf16
   # 激活重计算策略：保留最后 keep_activations_chunks 个 chunk 的激活，
   # 前 chunk_count - keep_activations_chunks 个 chunk 在反向时重跑一次前向。
-  # 设为 0 表示全部 chunk 都重算（本例即"全部 chunk 重计算"）。
+  # 设为 0 表示全部 chunk 都重算；本例等于 chunk_count（8），即不重算。
   keep_activations_chunks: 8
 
 # 分布式并行配置。
@@ -100,8 +100,9 @@ execution_semantics:
 workload_model:
   # 目标数值的单位；flops 表示理论 FLOPs，不使用效率折算。
   objective_unit: flops
-  # 优化目标：最小化所有 Chunk 和 PP stage 代价中的最大值。
-  objective: chunk_minimax
+  # 优化目标：max_{p,i} F_{p,i} + max_{p,i} B_{p,i}，F/B 为 Chunk i 在 stage p 上的前向/反向代价。
+  # 1F1B 稳态每个时隙执行一个 F 和一个 B（来自不同序号的 Chunk），每个时隙不超过 max F + max B。
+  objective: forward_backward_minimax
   # 代价项的来源和纳入范围。
   accounting:
     # 从模型静态结构、层配置和并行配置自动构造 stage 系数。
@@ -161,28 +162,17 @@ chunking:
 
 # 求解器配置。
 solver:
-  # auto 当前默认选择整数格点阈值求解器 grid_threshold。
+  # auto 选择整数格点求解器 grid_threshold；minimax_dp 为小规模精确核对用的 DP。
   algorithm: auto
-  # 仅对显式选择 closed_form 时有意义；auto 不会因此绕过整数格点求解。
-  prefer_closed_form: true
-  # 连续松弛求解器的数值参数。
-  continuous:
-    # 连续阈值搜索的相对负载容差。
-    relative_load_tolerance: 1.0e-13
-    # 连续阈值搜索的绝对负载容差。
-    absolute_load_tolerance: 1.0
-    # 连续边界位置的数值容差。
-    position_tolerance: 1.0e-7
-    # 连续阈值搜索的最大迭代次数。
-    max_iterations: 200
   # 整数格点求解器的数值参数。
   integer:
-    # 整数阈值搜索的相对负载容差。
+    # 分支定界停止条件：下界与最好切分之差不超过 max(绝对容差, 相对容差 × 目标值)。
     relative_load_tolerance: 1.0e-13
-    # 整数阈值搜索的绝对负载容差。
     absolute_load_tolerance: 1.0
-    # 整数阈值搜索的最大迭代次数。
+    # 每个比值 θ 上对上限 τ 的二分次数上限（二分到浮点相邻时提前结束）。
     max_iterations: 200
+    # θ 上分支定界的节点数上限；达到上限时证书标记为非精确。
+    max_ratio_nodes: 400
   # 需要 DP 兜底时的资源预算。
   fallback:
     # DP 允许遍历的最大格点转移预算。

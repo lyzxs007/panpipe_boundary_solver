@@ -45,6 +45,10 @@ def build_static_problem(config: InputConfig) -> WorkloadProblem:
     objective_unit = str(workload.get("objective_unit", "flops"))
     if objective_unit not in {"flops", "equivalent_flops"}:
         raise ConfigError("workload_model.objective_unit must be flops or equivalent_flops")
+    # 目标固定为 max F + max B；显式填写时只能是这个值
+    objective = workload.get("objective", "forward_backward_minimax")
+    if objective != "forward_backward_minimax":
+        raise ConfigError("workload_model.objective must be forward_backward_minimax")
 
     # 系数来源决定 stage 数据是从静态图计算还是使用预声明覆盖值
     coefficient_source = str(
@@ -98,7 +102,7 @@ def build_static_problem(config: InputConfig) -> WorkloadProblem:
 
     # 汇总切分约束与元数据，仅在对应信息存在时才写入 metadata
     constraints = _constraints(chunking, training, model, parallel)
-    # 解析 ChunkPipe 激活重计算策略（None 表示不重算，与旧行为一致）
+    # 解析 ChunkPipe 激活重计算策略（None 表示不重算）
     recompute = _recompute_policy(training, constraints.chunk_count)
     metadata: dict[str, Any] = {
         "model_source": model.get("_source_path"),
@@ -154,7 +158,7 @@ def _resolve_virtual_stages(
     1. an explicit Megatron ``pipeline-model-parallel-layout`` string;
     2. a default VPP split when ``virtual_pipeline_parallel > 1`` (uniform, or
        explicit ``decoder_layer_boundaries`` of length ``PP*VPP+1``);
-    3. the plain ``PP`` partition (``VPP = 1``), identical to earlier behaviour.
+    3. the plain ``PP`` partition (``VPP = 1``).
     """
     pp = int(parallel.get("pipeline_parallel", 1))
     vpp = int(parallel.get("virtual_pipeline_parallel", 1))
@@ -487,6 +491,7 @@ def _add_stage_modules(
         stages[position] = StageCost(
             name=old.name, fixed=old.fixed, linear=old.linear + linear,
             pair=old.pair + pair, routing=old.routing + routing,
+            forward_fixed=old.forward_fixed,
             forward_linear=old.forward_linear + forward_linear,
             forward_pair=old.forward_pair + forward_pair,
             forward_routing=old.forward_routing + forward_routing,
@@ -570,6 +575,7 @@ def _override_stages(workload: dict[str, Any], source: str) -> list[StageCost]:
             name=str(value.get("name", f"stage_{index}")), fixed=float(value.get("fixed", 0)),
             linear=float(value["linear"]), pair=float(value["pair"]),
             routing=float(value.get("routing", 0)),
+            forward_fixed=float(value.get("forward_fixed", 0)),
             forward_linear=float(value.get("forward_linear", 0)),
             forward_pair=float(value.get("forward_pair", 0)),
             forward_routing=float(value.get("forward_routing", 0)),

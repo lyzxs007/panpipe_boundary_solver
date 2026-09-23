@@ -16,8 +16,6 @@ from chunkpipe_solver.domain import (
 )
 from chunkpipe_solver.errors import ConfigError, SolverError
 from chunkpipe_solver.serialization import problem_snapshot, solution_document
-from chunkpipe_solver.solvers.closed_form import ClosedFormSolver
-from chunkpipe_solver.solvers.continuous import ContinuousThresholdSolver
 from chunkpipe_solver.solvers.dp import MinimaxDPSolver
 from chunkpipe_solver.solvers.grid import GridThresholdSolver
 from chunkpipe_solver.verification import verify_result
@@ -26,8 +24,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def _brute_force(problem: WorkloadProblem) -> float:
-    """Exhaustive minimax over all aligned boundary vectors, charging the
-    forward-only terms to the checkpointed (earlier) chunks."""
+    """Exhaustive ``min max F + max B`` over all aligned boundary vectors; a
+    checkpointed (earlier) chunk re-runs its forward inside its backward."""
     c = problem.constraints
     best = math.inf
     for inner in itertools.combinations(
@@ -36,11 +34,8 @@ def _brute_force(problem: WorkloadProblem) -> float:
         boundaries = (0, *inner, c.sequence_length)
         lengths = [y - x for x, y in zip(boundaries, boundaries[1:])]
         if all(c.min_chunk_tokens <= length <= c.max_chunk_tokens for length in lengths):
-            cost = max(
-                problem.edge_cost(x, y, index)
-                for index, (x, y) in enumerate(zip(boundaries, boundaries[1:]))
-            )
-            best = min(best, cost)
+            forward, backward = problem.pass_maxima(boundaries)
+            best = min(best, forward + backward)
     return best
 
 
@@ -82,32 +77,32 @@ class RecomputePolicyTest(unittest.TestCase):
         self.assertTrue(all(policy.recompute(i, 5) for i in range(5)))
 
 
-class RecomputeEdgeCostTest(unittest.TestCase):
+class RecomputePassCostTest(unittest.TestCase):
     def _problem(self) -> WorkloadProblem:
-        # forward_linear-only stage: recompute cost == length, else 0
-        stage = StageCost("p0", 0.0, 0.0, 0.0, forward_linear=1.0)
+        # total = 3 per token, forward = 1 per token; recompute adds the forward
+        stage = StageCost("p0", 0.0, 3.0, 0.0, forward_linear=1.0)
         return WorkloadProblem(
             ChunkConstraints(10, 4, 1, 1, 9),
             (stage,),
             recompute=RecomputePolicy(keep_activations_chunks=1),
         )
 
-    def test_edge_cost_charges_forward_to_checkpointed_chunks(self) -> None:
+    def test_pass_costs_put_recompute_into_backward(self) -> None:
         problem = self._problem()
         # chunk_count=4, keep=1 -> indices 0..2 recompute, index 3 does not
-        self.assertEqual(problem.edge_cost(0.0, 2.0, 0), 2.0)
-        self.assertEqual(problem.edge_cost(0.0, 2.0, 2), 2.0)
-        self.assertEqual(problem.edge_cost(0.0, 2.0, 3), 0.0)
+        self.assertEqual(problem.pass_costs(0.0, 2.0, 0), (2.0, 6.0))
+        self.assertEqual(problem.pass_costs(0.0, 2.0, 2), (2.0, 6.0))
+        self.assertEqual(problem.pass_costs(0.0, 2.0, 3), (2.0, 4.0))
 
-    def test_edge_cost_requires_index_when_recompute_active(self) -> None:
+    def test_pass_costs_require_index_when_recompute_active(self) -> None:
         problem = self._problem()
         with self.assertRaisesRegex(ConfigError, "index"):
-            problem.edge_cost(0.0, 2.0)
+            problem.pass_costs(0.0, 2.0)
 
 
 class RecomputeSolverTest(unittest.TestCase):
     def test_grid_and_dp_match_bruteforce_under_recompute(self) -> None:
-        stage = StageCost("p0", 0.0, 0.0, 0.0, forward_linear=1.0)
+        stage = StageCost("p0", 0.0, 3.0, 0.0, forward_linear=1.0)
         problem = WorkloadProblem(
             ChunkConstraints(4, 2, 1, 1, 3),
             (stage,),
@@ -116,15 +111,16 @@ class RecomputeSolverTest(unittest.TestCase):
         grid = GridThresholdSolver().solve(problem, {})
         dp = MinimaxDPSolver().solve(problem, {})
         brute = _brute_force(problem)
-        # chunk 0 is checkpointed (forward re-run), chunk 1 is not -> objective 1
+        # chunk 0 (checkpointed): F = a, B = 3a; chunk 1: F = 4-a, B = 2(4-a).
+        # a=1: 3+6, a=2: 2+6, a=3: 3+9 -> optimum a=2, objective 8
         self.assertTrue(math.isclose(grid.objective, brute, rel_tol=0, abs_tol=1e-9))
         self.assertTrue(math.isclose(dp.objective, brute, rel_tol=0, abs_tol=1e-9))
-        self.assertEqual(grid.boundaries, (0, 1, 4))
-        self.assertEqual(dp.boundaries, (0, 1, 4))
-        self.assertEqual(grid.objective, 1.0)
+        self.assertEqual(grid.boundaries, (0, 2, 4))
+        self.assertEqual(dp.boundaries, (0, 2, 4))
+        self.assertEqual(grid.objective, 8.0)
 
     def test_verify_result_accepts_recompute_solution(self) -> None:
-        stage = StageCost("p0", 0.0, 0.0, 0.0, forward_linear=1.0)
+        stage = StageCost("p0", 0.0, 3.0, 0.0, forward_linear=1.0)
         problem = WorkloadProblem(
             ChunkConstraints(4, 2, 1, 1, 3),
             (stage,),
@@ -137,36 +133,24 @@ class RecomputeSolverTest(unittest.TestCase):
         self.assertEqual(verification["chunks"][1]["recompute"], False)
 
     def test_verify_result_catches_misplaced_recompute(self) -> None:
-        stage = StageCost("p0", 0.0, 0.0, 0.0, forward_linear=1.0)
+        stage = StageCost("p0", 0.0, 3.0, 0.0, forward_linear=1.0)
         problem = WorkloadProblem(
             ChunkConstraints(4, 2, 1, 1, 3),
             (stage,),
             recompute=RecomputePolicy(keep_activations_chunks=1),
         )
         result = GridThresholdSolver().solve(problem, {})
-        # Report an objective computed WITHOUT the forward charge: chunk 0's real
-        # cost is 1 but a no-recompute recomputation gives 0.
+        # Objective computed without the recompute charge: F* = 2, B* = 4 -> 6
+        # instead of F* = 2, B* = 6 -> 8.
         wrong = type(result)(
             boundaries=result.boundaries,
-            objective=0.0,
+            objective=6.0,
             solver=result.solver,
             exact_on_domain=result.exact_on_domain,
             metadata=result.metadata,
         )
         with self.assertRaisesRegex(SolverError, "objective"):
             verify_result(problem, wrong)
-
-    def test_continuous_and_closed_form_reject_recompute(self) -> None:
-        stage = StageCost("p0", 0.0, 1.0, 0.0)
-        problem = WorkloadProblem(
-            ChunkConstraints(4, 2, 1, 1, 3),
-            (stage,),
-            recompute=RecomputePolicy(keep_activations_chunks=1),
-        )
-        with self.assertRaisesRegex(SolverError, "recomputation"):
-            ClosedFormSolver().solve(problem, {})
-        with self.assertRaisesRegex(SolverError, "recomputation"):
-            ContinuousThresholdSolver().solve(problem, {})
 
 
 class RecomputePolicyParsingTest(unittest.TestCase):
@@ -196,7 +180,7 @@ def _minimal_raw(**training: object) -> dict:
             "accounting": {"coefficient_source": "predeclared"},
             "coefficient_overrides": {
                 "stages": [
-                    {"name": "stage_0", "linear": 0, "pair": 0, "forward_linear": 1.0},
+                    {"name": "stage_0", "linear": 3.0, "pair": 0, "forward_linear": 1.0},
                 ]
             },
         },
@@ -222,15 +206,16 @@ class RecomputeEndToEndTest(unittest.TestCase):
         self.assertEqual(problem.recompute, RecomputePolicy(keep_activations_chunks=1))
         self.assertEqual(problem.stages[0].forward_linear, 1.0)
         result = GridThresholdSolver().solve(problem, {})
-        self.assertEqual(result.objective, 1.0)
-        self.assertEqual(result.boundaries, (0, 1, 4))
+        self.assertEqual(result.objective, 8.0)
+        self.assertEqual(result.boundaries, (0, 2, 4))
 
     def test_no_keep_activations_chunks_has_no_recompute(self) -> None:
         problem = build_static_problem(InputConfig(Path("in_memory.yaml"), _minimal_raw()))
         self.assertIsNone(problem.recompute)
-        # forward_linear is still stored, but never charged without recompute
+        # without recompute the backward pass is the total minus the forward
         self.assertEqual(problem.stages[0].forward_linear, 1.0)
-        self.assertEqual(problem.edge_cost(0.0, 1.0, 0), 0.0)
+        self.assertEqual(problem.stages[0].cost(0.0, 1.0), 3.0)
+        self.assertEqual(problem.pass_costs(0.0, 1.0, 0), (1.0, 2.0))
 
     def test_load_config_validates_keep_activations_chunks_type(self) -> None:
         with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False) as handle:
@@ -247,7 +232,7 @@ class RecomputeEndToEndTest(unittest.TestCase):
 
 class RecomputeSerializationTest(unittest.TestCase):
     def test_snapshot_and_document_carry_recompute_and_forward(self) -> None:
-        stage = StageCost("p0", 0.0, 1.0, 0.0, forward_linear=2.0)
+        stage = StageCost("p0", 0.0, 3.0, 0.0, forward_linear=1.0)
         problem = WorkloadProblem(
             ChunkConstraints(4, 2, 1, 1, 3),
             (stage,),
@@ -255,7 +240,7 @@ class RecomputeSerializationTest(unittest.TestCase):
         )
         snapshot = problem_snapshot(problem)
         self.assertEqual(snapshot["recompute"], {"keep_activations_chunks": 1, "recompute_chunk_count": 1})
-        self.assertEqual(snapshot["stages"][0]["forward_linear"], 2.0)
+        self.assertEqual(snapshot["stages"][0]["forward_linear"], 1.0)
 
         result = GridThresholdSolver().solve(problem, {})
         verification = verify_result(problem, result)
@@ -263,6 +248,11 @@ class RecomputeSerializationTest(unittest.TestCase):
         self.assertEqual(document["recompute"], {"keep_activations_chunks": 1, "recompute_chunk_count": 1})
         self.assertEqual(document["chunks"][0]["recompute"], True)
         self.assertEqual(document["chunks"][1]["recompute"], False)
+        self.assertEqual(document["objective"]["type"], "forward_backward_minimax")
+        self.assertEqual(document["objective"]["value"], 8.0)
+        self.assertEqual(document["objective"]["forward_max"], 2.0)
+        self.assertEqual(document["objective"]["backward_max"], 6.0)
+        self.assertEqual(document["chunks"][0]["backward"]["stage_costs"], {"p0": 6.0})
 
     def test_snapshot_omits_recompute_when_absent(self) -> None:
         stage = StageCost("p0", 0.0, 1.0, 0.0)

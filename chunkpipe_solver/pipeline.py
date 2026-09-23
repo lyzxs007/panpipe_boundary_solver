@@ -38,8 +38,6 @@ def solve_config(config: InputConfig | str | Path) -> dict[str, Any]:
 def _solver_options(name: str, section: dict[str, Any]) -> dict[str, Any]:
     common = {key: value for key, value in section.items() if not isinstance(value, dict)}
     key = {
-        "closed_form": "continuous",
-        "continuous_threshold": "continuous",
         "grid_threshold": "integer",
         "minimax_dp": "fallback",
     }[name]

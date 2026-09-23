@@ -1,6 +1,6 @@
 schema_version: chunkpipe-coefficients/v1
 sequence_length: 1048576
-chunk_count: 8
+chunk_count: 16
 objective_unit: flops
 constraints:
   alignment: 128
@@ -12,6 +12,7 @@ stages:
   linear: 14014218240.0
   pair: 917504.0
   routing: 0.0
+  forward_fixed: 0.0
   forward_linear: 4671406080.0
   forward_pair: 262144.0
   forward_routing: 0.0
@@ -30,6 +31,7 @@ stages:
   linear: 10535436288.0
   pair: 688128.0
   routing: 0.0
+  forward_fixed: 0.0
   forward_linear: 3511812096.0
   forward_pair: 196608.0
   forward_routing: 0.0
@@ -47,6 +49,7 @@ stages:
   linear: 14047248384.0
   pair: 917504.0
   routing: 0.0
+  forward_fixed: 0.0
   forward_linear: 4682416128.0
   forward_pair: 262144.0
   forward_routing: 0.0
@@ -64,6 +67,7 @@ stages:
   linear: 14047248384.0
   pair: 917504.0
   routing: 0.0
+  forward_fixed: 0.0
   forward_linear: 4682416128.0
   forward_pair: 262144.0
   forward_routing: 0.0
@@ -81,6 +85,7 @@ stages:
   linear: 14047248384.0
   pair: 917504.0
   routing: 0.0
+  forward_fixed: 0.0
   forward_linear: 4682416128.0
   forward_pair: 262144.0
   forward_routing: 0.0
@@ -98,6 +103,7 @@ stages:
   linear: 14047248384.0
   pair: 917504.0
   routing: 0.0
+  forward_fixed: 0.0
   forward_linear: 4682416128.0
   forward_pair: 262144.0
   forward_routing: 0.0
@@ -115,6 +121,7 @@ stages:
   linear: 14047248384.0
   pair: 917504.0
   routing: 0.0
+  forward_fixed: 0.0
   forward_linear: 4682416128.0
   forward_pair: 262144.0
   forward_routing: 0.0
@@ -132,6 +139,7 @@ stages:
   linear: 14047248384.0
   pair: 917504.0
   routing: 0.0
+  forward_fixed: 0.0
   forward_linear: 4682416128.0
   forward_pair: 262144.0
   forward_routing: 0.0
@@ -149,6 +157,7 @@ stages:
   linear: 14047248384.0
   pair: 917504.0
   routing: 0.0
+  forward_fixed: 0.0
   forward_linear: 4682416128.0
   forward_pair: 262144.0
   forward_routing: 0.0
@@ -166,6 +175,7 @@ stages:
   linear: 14047248384.0
   pair: 917504.0
   routing: 0.0
+  forward_fixed: 0.0
   forward_linear: 4682416128.0
   forward_pair: 262144.0
   forward_routing: 0.0
@@ -183,6 +193,7 @@ stages:
   linear: 14047248384.0
   pair: 917504.0
   routing: 0.0
+  forward_fixed: 0.0
   forward_linear: 4682416128.0
   forward_pair: 262144.0
   forward_routing: 0.0
@@ -200,6 +211,7 @@ stages:
   linear: 14047248384.0
   pair: 917504.0
   routing: 0.0
+  forward_fixed: 0.0
   forward_linear: 4682416128.0
   forward_pair: 262144.0
   forward_routing: 0.0
@@ -217,6 +229,7 @@ stages:
   linear: 14047248384.0
   pair: 917504.0
   routing: 0.0
+  forward_fixed: 0.0
   forward_linear: 4682416128.0
   forward_pair: 262144.0
   forward_routing: 0.0
@@ -234,6 +247,7 @@ stages:
   linear: 14047248384.0
   pair: 917504.0
   routing: 0.0
+  forward_fixed: 0.0
   forward_linear: 4682416128.0
   forward_pair: 262144.0
   forward_routing: 0.0
@@ -251,6 +265,7 @@ stages:
   linear: 14047248384.0
   pair: 917504.0
   routing: 0.0
+  forward_fixed: 0.0
   forward_linear: 4682416128.0
   forward_pair: 262144.0
   forward_routing: 0.0
@@ -268,6 +283,7 @@ stages:
   linear: 22338207744.0
   pair: 688128.0
   routing: 0.0
+  forward_fixed: 0.0
   forward_linear: 7446069248.0
   forward_pair: 196608.0
   forward_routing: 0.0
@@ -459,4 +475,4 @@ metadata:
       - output_logits
 recompute:
   keep_activations_chunks: 0
-  recompute_chunk_count: 8
+  recompute_chunk_count: 16

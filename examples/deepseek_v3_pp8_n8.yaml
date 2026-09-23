@@ -71,7 +71,8 @@ execution_semantics:
 # workload 代价模型和目标配置。
 workload_model:
   objective_unit: flops
-  objective: chunk_minimax
+  # 优化目标：max_{p,i} F_{p,i} + max_{p,i} B_{p,i}，F/B 为 Chunk i 在 stage p 上的前向/反向代价。
+  objective: forward_backward_minimax
   accounting:
     # 从模型静态结构、层配置和并行配置自动构造 stage 系数。
     coefficient_source: static_graph
@@ -95,7 +96,7 @@ workload_model:
 chunking:
   chunk_count:
     mode: fixed
-    value: 8
+    value: 16
   constraints:
     alignment: 128
     min_chunk_tokens:

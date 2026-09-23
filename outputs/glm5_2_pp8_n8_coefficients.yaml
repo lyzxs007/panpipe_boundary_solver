@@ -1,6 +1,6 @@
 schema_version: chunkpipe-coefficients/v1
 sequence_length: 1048576
-chunk_count: 16
+chunk_count: 8
 objective_unit: flops
 constraints:
   alignment: 128
@@ -12,7 +12,8 @@ stages:
   linear: 48562176000.0
   pair: 32768.0
   routing: 0.0
-  forward_linear: 15291908096.0
+  forward_fixed: 0.0
+  forward_linear: 15216934912.0
   forward_pair: 32768.0
   forward_routing: 0.0
   metadata:
@@ -30,7 +31,8 @@ stages:
   linear: 40417886208.0
   pair: 16384.0
   routing: 0.0
-  forward_linear: 12739674112.0
+  forward_fixed: 0.0
+  forward_linear: 12702187520.0
   forward_pair: 16384.0
   forward_routing: 0.0
   metadata:
@@ -47,7 +49,8 @@ stages:
   linear: 40417886208.0
   pair: 16384.0
   routing: 0.0
-  forward_linear: 12739674112.0
+  forward_fixed: 0.0
+  forward_linear: 12702187520.0
   forward_pair: 16384.0
   forward_routing: 0.0
   metadata:
@@ -64,7 +67,8 @@ stages:
   linear: 40417886208.0
   pair: 16384.0
   routing: 0.0
-  forward_linear: 12739674112.0
+  forward_fixed: 0.0
+  forward_linear: 12702187520.0
   forward_pair: 16384.0
   forward_routing: 0.0
   metadata:
@@ -81,7 +85,8 @@ stages:
   linear: 60626829312.0
   pair: 24576.0
   routing: 0.0
-  forward_linear: 19109511168.0
+  forward_fixed: 0.0
+  forward_linear: 19053281280.0
   forward_pair: 24576.0
   forward_routing: 0.0
   metadata:
@@ -98,7 +103,8 @@ stages:
   linear: 60626829312.0
   pair: 24576.0
   routing: 0.0
-  forward_linear: 19109511168.0
+  forward_fixed: 0.0
+  forward_linear: 19053281280.0
   forward_pair: 24576.0
   forward_routing: 0.0
   metadata:
@@ -115,7 +121,8 @@ stages:
   linear: 60626829312.0
   pair: 24576.0
   routing: 0.0
-  forward_linear: 19109511168.0
+  forward_fixed: 0.0
+  forward_linear: 19053281280.0
   forward_pair: 24576.0
   forward_routing: 0.0
   metadata:
@@ -132,7 +139,8 @@ stages:
   linear: 57452003328.0
   pair: 24576.0
   routing: 0.0
-  forward_linear: 18336448512.0
+  forward_fixed: 0.0
+  forward_linear: 18280218624.0
   forward_pair: 24576.0
   forward_routing: 0.0
   metadata:
@@ -251,6 +259,3 @@ metadata:
       modules:
       - mtp x1
       - output_logits
-recompute:
-  keep_activations_chunks: 8
-  recompute_chunk_count: 8

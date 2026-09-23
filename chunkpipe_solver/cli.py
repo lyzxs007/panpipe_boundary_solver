@@ -17,9 +17,12 @@ def main() -> None:
         result = solve_config(args.config)
     except (ConfigError, InfeasibleError, SolverError) as error:
         parser.exit(2, f"error: {error}\n")
-    objective = result["objective"]["threshold"]
+    objective = result["objective"]
     output = result["boundaries"]
-    print(f"solver={result['certificate']['solver']} objective={objective:.12g}")
+    print(
+        f"solver={result['certificate']['solver']} objective={objective['value']:.12g} "
+        f"forward_max={objective['forward_max']:.12g} backward_max={objective['backward_max']:.12g}"
+    )
     print("boundaries=" + ",".join(str(value) for value in output))
 
 

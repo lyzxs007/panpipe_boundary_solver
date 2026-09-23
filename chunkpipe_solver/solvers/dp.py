@@ -1,14 +1,37 @@
 from __future__ import annotations
 
 import math
-from typing import Any
+from typing import Any, NamedTuple
 
 from ..domain import SolveResult, WorkloadProblem
 from ..errors import SolverError
 from .base import BoundarySolver
 
 
+class Label(NamedTuple):
+    forward: float
+    backward: float
+    start: int
+    parent: int
+
+
+def _pareto(labels: list[Label]) -> list[Label]:
+    labels.sort(key=lambda item: (item.forward, item.backward))
+    front: list[Label] = []
+    for label in labels:
+        if not front or label.backward < front[-1].backward:
+            front.append(label)
+    return front
+
+
 class MinimaxDPSolver(BoundarySolver):
+    """Exhaustive DP for ``max F + max B`` on the aligned grid.
+
+    Each state ``(chunks used, end)`` keeps the Pareto front of
+    ``(max F, max B)`` over its prefixes; the answer is the smallest sum on the
+    final front.
+    """
+
     name = "minimax_dp"
 
     def solve(self, problem: WorkloadProblem, options: dict[str, Any]) -> SolveResult:
@@ -31,37 +54,44 @@ class MinimaxDPSolver(BoundarySolver):
             raise SolverError(
                 f"DP transition budget exceeded: {transitions} > {max_states}; use grid_threshold"
             )
-        previous = {0: 0.0}
-        parents: list[dict[int, int]] = [{} for _ in range(c.chunk_count + 1)]
+        layers: list[dict[int, list[Label]]] = [{0: [Label(-math.inf, -math.inf, -1, -1)]}]
         for used in range(1, c.chunk_count + 1):
-            current: dict[int, float] = {}
+            candidates: dict[int, list[Label]] = {}
             min_end = max(used * q_min, total - (c.chunk_count - used) * q_max)
             max_end = min(used * q_max, total - (c.chunk_count - used) * q_min)
-            for start, previous_cost in previous.items():
+            for start, labels in layers[-1].items():
                 low = max(min_end, start + q_min)
                 high = min(max_end, start + q_max)
                 for end in range(low, high + 1):
-                    candidate = max(previous_cost, problem.edge_cost(start * a, end * a, used - 1))
-                    if candidate < current.get(end, math.inf):
-                        current[end] = candidate
-                        parents[used][end] = start
-            previous = current
-        objective = previous.get(total, math.inf)
-        if not math.isfinite(objective):
+                    forward, backward = problem.pass_costs(start * a, end * a, used - 1)
+                    bucket = candidates.setdefault(end, [])
+                    for index, label in enumerate(labels):
+                        bucket.append(
+                            Label(max(label.forward, forward), max(label.backward, backward), start, index)
+                        )
+            layers.append({end: _pareto(labels) for end, labels in candidates.items()})
+        final = layers[-1].get(total)
+        if not final:
             raise SolverError("DP found no feasible boundary vector")
+        best_index = min(range(len(final)), key=lambda i: final[i].forward + final[i].backward)
+        best = final[best_index]
         units = [total]
-        end = total
+        end, index = total, best_index
         for used in range(c.chunk_count, 0, -1):
-            try:
-                end = parents[used][end]
-            except KeyError as error:
-                raise SolverError("DP predecessor chain is incomplete") from error
+            label = layers[used][end][index]
+            end, index = label.start, label.parent
             units.append(end)
         units.reverse()
+        if units[0] != 0:
+            raise SolverError("DP predecessor chain is incomplete")
         return SolveResult(
             boundaries=tuple(value * a for value in units),
-            objective=objective,
+            objective=best.forward + best.backward,
             solver=self.name,
             exact_on_domain=True,
-            metadata={"transitions_budget_estimate": transitions},
+            metadata={
+                "forward_max": best.forward,
+                "backward_max": best.backward,
+                "transitions_budget_estimate": transitions,
+            },
         )

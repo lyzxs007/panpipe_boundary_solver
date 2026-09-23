@@ -65,14 +65,14 @@ def build_layer_coefficients(
     )
     owner_pair = attention.owner_pair / rho_index
 
-    # Forward-only terms: the exact forward FLOPs that recomputation re-runs.
+    # Forward part of each merged term: the forward-pass cost, also what
+    # recomputation re-runs.
     projection_forward = attention.projection_linear_forward / rho_gemm
     core_linear_forward = attention.sparse_linear_forward / rho_core
     core_pair_forward = attention.core_pair_forward / rho_core
     base_forward = projection_forward + core_linear_forward
-    # ``index_projection`` and ``owner_pair`` are forward-only by construction;
-    # ``index_backward`` contributes nothing on the forward pass.
-    owner_extra_forward = attention.index_projection / rho_gemm
+    # ``owner_pair`` is forward-only; ``index_backward`` has no forward part.
+    owner_extra_forward = attention.index_projection_forward / rho_gemm
     owner_pair_forward = attention.owner_pair / rho_index
 
     dense_mlp = 3 * 6 * hidden * dense_ffn
