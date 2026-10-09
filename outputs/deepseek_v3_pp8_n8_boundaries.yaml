@@ -1,4 +1,4 @@
-schema_version: chunkpipe-boundary-output/v1
+schema_version: chunkpipe-boundary-output/v2
 sequence_length: 1048576
 chunk_count: 16
 alignment: 128
@@ -41,8 +41,75 @@ objective:
   type: forward_backward_minimax
   unit: flops
   value: 4.184867493799526e+16
+  definition: max over devices g of (max_{p in g, i} F + max_{p in g, i} B)
   forward_max: 9348124413788160.0
   backward_max: 3.2500550524207104e+16
+  bottleneck_group: device_7
+  groups:
+  - name: device_0
+    stages:
+    - stage_p0_v0
+    - stage_p0_v1
+    forward_max: 9348124413788160.0
+    backward_max: 3.2500550524207104e+16
+    slot: 4.184867493799526e+16
+    searched: false
+  - name: device_1
+    stages:
+    - stage_p1_v0
+    - stage_p1_v1
+    forward_max: 9348124413788160.0
+    backward_max: 3.2500550524207104e+16
+    slot: 4.184867493799526e+16
+    searched: false
+  - name: device_2
+    stages:
+    - stage_p2_v0
+    - stage_p2_v1
+    forward_max: 9348124413788160.0
+    backward_max: 3.2500550524207104e+16
+    slot: 4.184867493799526e+16
+    searched: false
+  - name: device_3
+    stages:
+    - stage_p3_v0
+    - stage_p3_v1
+    forward_max: 9348124413788160.0
+    backward_max: 3.2500550524207104e+16
+    slot: 4.184867493799526e+16
+    searched: false
+  - name: device_4
+    stages:
+    - stage_p4_v0
+    - stage_p4_v1
+    forward_max: 9348124413788160.0
+    backward_max: 3.2500550524207104e+16
+    slot: 4.184867493799526e+16
+    searched: false
+  - name: device_5
+    stages:
+    - stage_p5_v0
+    - stage_p5_v1
+    forward_max: 9348124413788160.0
+    backward_max: 3.2500550524207104e+16
+    slot: 4.184867493799526e+16
+    searched: false
+  - name: device_6
+    stages:
+    - stage_p6_v0
+    - stage_p6_v1
+    forward_max: 9348124413788160.0
+    backward_max: 3.2500550524207104e+16
+    slot: 4.184867493799526e+16
+    searched: false
+  - name: device_7
+    stages:
+    - stage_p7_v0
+    - stage_p7_v1
+    forward_max: 9348124413788160.0
+    backward_max: 3.2500550524207104e+16
+    slot: 4.184867493799526e+16
+    searched: true
 certificate:
   solver: grid_threshold
   exact_on_configured_domain: true
@@ -52,12 +119,19 @@ certificate:
   max_objective_residual: 0.0
   forward_max: 9348124413788160.0
   backward_max: 3.2500550524207104e+16
+  bottleneck_group: device_7
   lower_bound: 4.1848674937995256e+16
   gap: 8.0
   tolerance: 4184.8674937995265
-  ratio_nodes: 9
-  min_forward_max: 9330329475088384.0
-  min_backward_max: 3.248029623857971e+16
+  ratio_nodes: 7
+  search_groups:
+  - device_7
+  group_lower_bounds:
+    device_7: 4.1848674937995256e+16
+  min_forward_max:
+    device_7: 9330329475088384.0
+  min_backward_max:
+    device_7: 3.248029623857971e+16
 pipeline:
   pipeline_parallel: 8
   virtual_pipeline_parallel: 2

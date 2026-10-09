@@ -7,7 +7,7 @@
 - 输入只包含训练前已知的模型、训练、并行配置和显式声明的经验先验。
 - 将配置适配、系数构造、数学问题、求解算法、验证和序列化分层。
 - 默认以理论 FLOPs 为目标单位；可选 `equivalent_flops` 使用预声明的相对效率先验。
-- 目标是切分后 Chunk 计算均衡（`max F + max B`），输出可复算证书；不优化 PP stage 间的不均衡，也不等同于完整异质流水线 makespan。
+- 目标是切分后 Chunk 计算均衡（逐设备 `max F + max B` 再取最大），输出可复算证书；不优化 PP stage 间的不均衡，也不等同于完整异质流水线 makespan。
 - 求解器通过注册表替换，便于后续加入新的连续、整数或 flow-shop 算法。
 
 ## 数据流
@@ -45,10 +45,14 @@ Phi_p(z) = (A_p + B_p/2)z + B_p z^2/2
 问题目标是：
 
 ```text
-minimize  max_{i,p} F_p(b_i, b_{i+1}) + max_{i,p} B_p(b_i, b_{i+1})
+minimize  max_g ( max_{i, p∈g} F_p(b_i, b_{i+1}) + max_{i, p∈g} B_p(b_i, b_{i+1}) )
 ```
 
-1F1B 以 Chunk 为 micro-batch 调度，稳定阶段一个时间片执行某个 Chunk 的前向和另一个序号 Chunk 的反向，所以时间片长度的上界是 `max F + max B`，而不是单个 Chunk 的 `F+B`。零通信下流水完成时间满足 `C_max ≤ (M·N + P − 1)(F* + B*)`（`M` 为序列数），所有 F 相等且所有 B 相等时取等。若每个 stage 的每一项都有相同的前向占比 `r`，则 `F = rT`、`B = (1−r)T`，目标化为 `max T`。
+`g` 是物理设备（同一 `pp_rank`）：VPP=1 时就是一个 stage，VPP>1 时是该设备上的所有虚拟阶段。1F1B 以 Chunk 为 micro-batch 调度，稳定阶段一个时间片在同一台设备上执行某个 Chunk 的前向和另一个序号 Chunk 的反向，所以设备 `g` 的时间片上界是 `F_g* + B_g*`（该设备自己的 F 峰值加 B 峰值）。不同设备的 F 峰和 B 峰不会落在同一个时间片里，因此先在设备内取 max 再对设备取 max；旧目标 `max_{i,p} F + max_{i,p} B` 把跨 stage 的两个峰值加在一起，只是更松的上界（两峰在同一 stage 时两者相等）。
+
+零通信、VPP=1 时流水完成时间满足 `C_max ≤ (M·N + P − 1) · max_p (F_p* + B_p*)`（`M` 为序列数）：把每个 stage 的 F、B 补齐到 `F'_p + B'_p = c`，即可显式构造满足依赖的调度。每个 stage 内所有 F 相等、所有 B 相等且各 stage 的 `F+B` 相同时取等。若每个 stage 的每一项都有相同的前向占比 `r`，则 `F = rT`、`B = (1−r)T`，目标化为 `max T`。
+
+这个界在 `M·N` 与 `P` 同量级时被 warmup/cooldown 主导，目标值更小不保证模拟 makespan 更短；本工具优化的是稳态时间片的均衡。
 
 约束包含固定 chunk 数、总序列长度、最小/最大 chunk 长度和边界对齐。
 
@@ -126,7 +130,7 @@ PYTHONPATH=. python3 -m chunkpipe_solver examples/glm5_2_pp8_n8.yaml
 
 3. **单一 PP 分层（VPP=1）**：`decoder_layer_boundaries` 长度为 `PP+1`，`module_placement` 使用 PP stage 序号。
 
-阶段命名：`VPP=1` 时为 `stage_{pp_rank}`；`VPP>1` 时为 `stage_p{pp_rank}_v{vpp_rank}`。目标在虚拟阶段粒度上取 `max F + max B`，两个 max 都取遍所有 chunk 和虚拟阶段，对应交织流水中单个流水步的瓶颈。
+阶段命名：`VPP=1` 时为 `stage_{pp_rank}`；`VPP>1` 时为 `stage_p{pp_rank}_v{vpp_rank}`。目标按物理设备分组：同一 `pp_rank` 的虚拟阶段共用一台设备、共用时间片，组内 `max F` 与 `max B` 取遍所有 chunk 和该设备上的虚拟阶段，再对设备取最大。预声明系数没有 `pp_rank` 时每个 stage 自成一组。
 
 ### 静态解析系数
 
@@ -275,13 +279,24 @@ register_attention_core("my_core", my_core)
 
 | 名称 | 适用范围 | 性质与主要复杂度 |
 |---|---|---|
-| `grid_threshold` | 规则 C2 对齐格点，任意 F/B 拆分，支持重算 | 对比值 `θ = τ_B/τ_F` 做分支定界，每个 θ 用可达判定二分求最小 `τ`；单次可达判定 `O(PN log M)`；精确证书 |
-| `minimax_dp` | 小规模规则格点或独立精确核验 | 每个状态保留 `(max F, max B)` 的 Pareto 标签；受转移预算保护 |
+| `grid_threshold` | 规则 C2 对齐格点，任意 F/B 拆分，支持重算 | 先对每个设备组单独求精确最优，再对各组前向占比 `r_g` 的盒子做分支定界；每个盒子用可达判定二分求最小规模；单次可达判定 `O(PN log M)`；精确证书 |
+| `minimax_dp` | 小规模规则格点或独立精确核验 | 每个状态保留逐组 `(max F_g, max B_g)` 向量的 Pareto 标签；受转移预算保护 |
 | `auto` | 默认生产入口 | 始终使用 `grid_threshold`；`alignment=1` 仍表示整数 token 格点 |
 
 其中 `P` 是 stage 数，`N` 是 chunk 数，`M=L/alignment`。DP 的 `max_grid_states` 实际作为转移预算，避免在 1M 上下文上意外触发二次爆炸。
 
-`grid_threshold` 的精确性来自两点。第一，给定上限 `(τ, θτ)`，"所有 chunk 满足 `F ≤ τ` 且 `B ≤ θτ`" 的可行性对 `τ` 单调，且两类代价都随终点递增、随起点递减，所以格点可达集仍是区间，可达性检查与单一阈值时相同；最小可行值 `g(θ)` 由二分到浮点相邻得到，最后一个不可行值（或均值下界）作为 `g(θ)` 的下界。第二，最优值等于 `min_θ (1+θ)·g(θ)`，`g` 单调不增、`θ·g(θ)` 单调不减，因此区间 `[θ1, θ2]` 上的下界是 `g(θ2) + θ1·g(θ1)`。初始区间由只限 F、只限 B 两次求解给出；当最小下界与已找到的最好切分之差不超过容差时停止；被剪枝或无法再细分的区间的下界也计入 `lower_bound`。证书中给出 `lower_bound`、`gap`、`ratio_nodes`，`max_ratio_nodes`（默认 400）限制分支节点数，达到上限时 `exact_on_configured_domain` 为 false。
+`grid_threshold` 的精确性来自三点。
+
+1. 单调性：给定逐组上限 `(a_g·C, β_g·C)`，"每个 chunk 在组 `g` 的所有 stage 上满足 `F ≤ a_g C` 且 `B ≤ β_g C`" 的可行性对 `C` 单调，两类代价都随终点递增、随起点递减，格点可达集仍是区间，可达性检查与单一阈值时相同。最小可行值 `H(a, β)` 二分到浮点相邻，最后一个不可行值（或均值下界）作为下界。
+2. 比例分解：最优切分的值为 `C*` 时，每组都有实际前向占比 `r_g = F_g/(F_g+B_g)`，且它满足上限 `(r_g C*, (1−r_g) C*)`，所以 `C* = min_r H(r, 1−r)`。只有一组时这就是旧的一维 `θ = B/F` 搜索，区间下界 `g(θ2) + θ1·g(θ1)`。
+3. 盒子下界：对 `l ≤ r ≤ u`，下界取三者最大：
+   - 角点 `H(u, 1−l)`，此处各组上限都最松；
+   - 按瓶颈组分情况：瓶颈组 `g` 满足 `F_g ≥ l_g·H(A_g)`、`B_g ≥ (1−u_g)·H(B'_g)`，其中 `A_g` 把 `g` 放在 `(l_g, 1−l_g)`、`B'_g` 放在 `(u_g, 1−u_g)`、其余组放在角点。瓶颈组未知，所以对 `g` 取最小；
+   - 各组单独求出的精确最优的最大值。
+
+   分支时优先切当前角点切分里 `F_g+B_g` 超出角点值最多的组，切点落在这个切分不可行的区间内，两个子盒子都排除它；否则切最宽的维度。
+
+被系数逐项支配的设备组（其每个前向、反向（含重算反向）代价系数都不大于另一组的某个 stage）不会成为瓶颈，不参与搜索，也不进入 DP 标签；GLM-5.2 PP8 只剩 `stage_0` 和 `stage_4` 两组。停止条件、`lower_bound`、`gap`、`ratio_nodes`、`max_ratio_nodes`（默认 400，单组和联合搜索的节点合计）与原先相同，达到上限时 `exact_on_configured_domain` 为 false。
 
 新增算法时继承 `solvers/base.py` 的 `BoundarySolver`，实现 `solve(problem, options)`，再通过 `register_solver(name, factory)` 注册。模型构造和输出层无需修改；新算法仍会经过统一独立验证。
 
@@ -290,14 +305,14 @@ register_attention_core("my_core", my_core)
 边界输出包含：
 
 - `boundaries` 与 `chunk_lengths`；
-- 目标块：`type: forward_backward_minimax`、单位、`value = forward_max + backward_max`，以及 `forward_max`、`backward_max`；
+- 目标块（schema `chunkpipe-boundary-output/v2`）：`type: forward_backward_minimax`、单位、`value`、瓶颈设备组 `bottleneck_group` 及其 `forward_max`、`backward_max`（`value = forward_max + backward_max`），以及 `groups` 列表：每组的 stage、`forward_max`、`backward_max`、`slot = F+B` 和是否参与搜索 `searched`；
 - 求解器名称及其适用域内的精确性声明；
-- 算法附加信息（`grid_threshold` 为下界、gap、分支节点数、只限 F / 只限 B 时的最优值）；
+- 算法附加信息（`grid_threshold` 为下界、gap、分支节点数、参与搜索的组、各组单独最优 `group_lower_bounds`、各组只限 F / 只限 B 时的最优值）；
 - `pipeline` 块：`pipeline_parallel`、`virtual_pipeline_parallel`、layout 字符串，以及每个（虚拟）阶段的 `pp_rank`、`vpp_rank`、`decoder_range` 和模块归属；
-- 每个 chunk 的 `forward` 与 `backward` 两块，各含逐（虚拟）stage 代价、瓶颈值、活跃 stage 和 `tight`（该 chunk 是否达到全局 `forward_max`/`backward_max`），以及是否重算、长度裁剪状态；开启 VPP 时每块还给出按物理设备（pp_rank）聚合的 `device_costs` 与 `device_bottleneck`；
+- 每个 chunk 的 `forward` 与 `backward` 两块，各含逐（虚拟）stage 代价、瓶颈值、活跃 stage 和 `tight`（该 chunk 在瓶颈组上是否达到 `forward_max`/`backward_max`），以及是否重算、长度裁剪状态；开启 VPP 时每块还给出按物理设备（pp_rank）聚合的 `device_costs` 与 `device_bottleneck`；
 - 总长度、对齐、长度限制与目标残差复算结果。
 
-`exact_on_configured_domain` 仅说明对当前配置的 `max F + max B` 问题及该求解器声明的计算域成立，不代表真实训练 makespan 全局最优。系数快照用于审计最终进入求解器的数值，而非记录训练实测。
+`exact_on_configured_domain` 仅说明对当前配置的逐设备 `max F + max B` 问题及该求解器声明的计算域成立，不代表真实训练 makespan 全局最优。系数快照用于审计最终进入求解器的数值，而非记录训练实测。
 
 ## 验证
 
@@ -306,12 +321,12 @@ PYTHONPATH=. python3 -m unittest discover -s tests -v
 python3 -m compileall -q chunkpipe_solver tests
 ```
 
-验证覆盖：静态 GLM-5.2 系数、Indexer 前向拆分、比例拆分下格点解恢复闭式切分 (2.5) 且等于 `max T` 的穷举最优、非比例 F/B 拆分（含重算）下格点求解/DP/穷举一致性及下界有效性、前向不超过总量的校验、无效 IndexShare、不可行对齐约束、非有限数拒绝及输出单位。
+验证覆盖：静态 GLM-5.2 系数、Indexer 前向拆分、比例拆分下格点解恢复闭式切分 (2.5) 且等于 `max T` 的穷举最优、非比例 F/B 拆分（含重算）下格点求解/DP/穷举一致性及下界有效性、多设备组（含同设备多虚拟阶段）下格点求解/DP/穷举一致性、跨 stage 旧目标不小于新目标、零通信 1F1B 模拟的完成时间不超过 `(MN+P−1)` 倍目标、支配组剔除、前向不超过总量的校验、无效 IndexShare、不可行对齐约束、非有限数拒绝及输出单位。
 
 ## 当前边界
 
 - 只支持 `training.phase: pretrain`。激活重计算以 `training.keep_activations_chunks` 建模（重跑的前向计入反向），仅 `grid_threshold`/`minimax_dp` 支持。
-- 目标是 `max F + max B`，只让切分后的 chunk 计算均衡；PP stage 之间的不均衡由层切分决定，本工具不处理，也不做完整 flow-shop completion-time 优化。
+- 目标是逐设备 `max F + max B` 的最大值，只让切分后各设备的稳态时间片均衡；PP stage 之间的不均衡由层切分决定，本工具不处理，也不做完整 flow-shop completion-time 优化。`M·N` 与 `P` 同量级时 warmup/cooldown 占比大，目标更小不保证 makespan 更短。
 - 不含显存约束；单个 chunk 过大时通过增大 `chunk_count` 解决。
 - TP 按 fused DSA 路径（Indexer 按序列切分）建模；Megatron 原生 `dsa.py` 在每个 TP rank 重复计算 Indexer 的执行方式不在模型内。
 - 内置静态模型适配器目前只有 LoongForge；注意力 provider 已按 MHA/GQA/MLA、Dense/Sparse Core 和 Indexer 能力解耦，其他框架可注册适配器或直接使用预声明系数。

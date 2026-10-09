@@ -54,7 +54,7 @@ def solution_document(
     pipeline = problem.metadata.get("pipeline")
     chunks = _augment_chunks(verification["chunks"], problem, pipeline)
     document = {
-        "schema_version": "chunkpipe-boundary-output/v1",
+        "schema_version": "chunkpipe-boundary-output/v2",
         "sequence_length": c.sequence_length,
         "chunk_count": c.chunk_count,
         "alignment": c.alignment,
@@ -64,8 +64,12 @@ def solution_document(
             "type": "forward_backward_minimax",
             "unit": problem.metadata.get("objective_unit", "flops"),
             "value": result.objective,
+            "definition": "max over devices g of (max_{p in g, i} F + max_{p in g, i} B)",
+            # forward_max/backward_max belong to the bottleneck group.
             "forward_max": verification["forward_max"],
             "backward_max": verification["backward_max"],
+            "bottleneck_group": verification.get("bottleneck_group"),
+            "groups": verification.get("groups", []),
         },
         "certificate": {
             "solver": result.solver,

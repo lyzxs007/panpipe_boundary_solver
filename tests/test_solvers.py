@@ -114,7 +114,7 @@ class SolverTest(unittest.TestCase):
             ChunkConstraints(end - start, 1, 1, 1, end - start),
             (StageCost("shifted", stage.fixed, stage.linear + stage.pair * start, stage.pair),),
         )
-        limits = PassLimits(math.inf, threshold)
+        limits = PassLimits((math.inf,), (threshold,))
         feasible, steps = solver.reach(synthetic, limits)
         self.assertTrue(feasible)
         boundaries = solver.backtrack(synthetic, limits, steps)

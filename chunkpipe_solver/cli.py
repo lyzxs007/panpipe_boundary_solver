@@ -21,6 +21,7 @@ def main() -> None:
     output = result["boundaries"]
     print(
         f"solver={result['certificate']['solver']} objective={objective['value']:.12g} "
+        f"bottleneck={objective.get('bottleneck_group')} "
         f"forward_max={objective['forward_max']:.12g} backward_max={objective['backward_max']:.12g}"
     )
     print("boundaries=" + ",".join(str(value) for value in output))

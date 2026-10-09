@@ -31,7 +31,8 @@ def verify_result(problem: WorkloadProblem, result: SolveResult) -> dict[str, An
     if not boundaries or abs(boundaries[0]) > 1e-7 or abs(boundaries[-1] - c.sequence_length) > 1e-7:
         errors.append("boundaries do not cover [0, sequence_length]")
     edge_records: list[dict[str, Any]] = []
-    forward_max = backward_max = -math.inf
+    groups = problem.groups
+    group_maxima = [[-math.inf, -math.inf] for _ in groups]
     for index, (start, end) in enumerate(zip(boundaries, boundaries[1:])):
         length = end - start
         if length <= 0:
@@ -45,12 +46,10 @@ def verify_result(problem: WorkloadProblem, result: SolveResult) -> dict[str, An
         backward = {stage.name: stage.backward_pass(recompute).cost(start, end) for stage in problem.stages}
         if any(not math.isfinite(value) for value in (*forward.values(), *backward.values())):
             errors.append(f"chunk {index} has a non-finite stage cost")
-        forward_bottleneck = max(forward.values())
-        backward_bottleneck = max(backward.values())
-        if math.isfinite(forward_bottleneck):
-            forward_max = max(forward_max, forward_bottleneck)
-        if math.isfinite(backward_bottleneck):
-            backward_max = max(backward_max, backward_bottleneck)
+        for slot, group in zip(group_maxima, groups):
+            names = [problem.stages[stage].name for stage in group.stages]
+            slot[0] = max(slot[0], max(forward[name] for name in names))
+            slot[1] = max(slot[1], max(backward[name] for name in names))
         edge_records.append({
             "index": index,
             "start": start,
@@ -62,21 +61,42 @@ def verify_result(problem: WorkloadProblem, result: SolveResult) -> dict[str, An
             "min_clipped": abs(length - c.min_chunk_tokens) <= 1e-7,
             "max_clipped": abs(length - c.max_chunk_tokens) <= 1e-7,
         })
+    # A 1F1B slot pairs a forward and a backward on the same device: per group
+    # max F + max B, then the largest group.
+    search = set(problem.search_groups)
+    bottleneck = max(
+        range(len(groups)), key=lambda g: (group_maxima[g][0] + group_maxima[g][1], g in search)
+    )
+    forward_max, backward_max = group_maxima[bottleneck]
     objective = forward_max + backward_max
     if math.isfinite(objective) and math.isfinite(result.objective):
         if not math.isclose(objective, result.objective, rel_tol=1e-12, abs_tol=0.0):
-            errors.append("reported objective does not equal recomputed max F + max B")
+            errors.append("reported objective does not equal recomputed max_g (max F_g + max B_g)")
     else:
         errors.append("recomputed objective is not finite")
     if errors:
         raise SolverError("solution verification failed: " + "; ".join(errors))
+    bottleneck_names = [problem.stages[stage].name for stage in groups[bottleneck].stages]
     for record in edge_records:
-        record["forward"]["tight"] = _close(record["forward"]["bottleneck"], forward_max)
-        record["backward"]["tight"] = _close(record["backward"]["bottleneck"], backward_max)
+        for side, peak in (("forward", forward_max), ("backward", backward_max)):
+            costs = record[side]["stage_costs"]
+            record[side]["tight"] = _close(max(costs[name] for name in bottleneck_names), peak)
     return {
         "constraints_valid": True,
         "forward_max": forward_max,
         "backward_max": backward_max,
+        "bottleneck_group": groups[bottleneck].name,
+        "groups": [
+            {
+                "name": group.name,
+                "stages": [problem.stages[stage].name for stage in group.stages],
+                "forward_max": f,
+                "backward_max": b,
+                "slot": f + b,
+                "searched": index in search,
+            }
+            for index, (group, (f, b)) in enumerate(zip(groups, group_maxima))
+        ],
         "objective_recomputed": objective,
         "max_objective_residual": objective - result.objective,
         "chunks": edge_records,
