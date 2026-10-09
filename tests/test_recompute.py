@@ -24,8 +24,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def _brute_force(problem: WorkloadProblem) -> float:
-    """Exhaustive ``min max F + max B`` over all aligned boundary vectors; a
-    checkpointed (earlier) chunk re-runs its forward inside its backward."""
+    """Exhaustive ``min max_g (max F_g + max B_g)`` over all aligned boundary
+    vectors; a checkpointed (earlier) chunk re-runs its forward inside its backward."""
     c = problem.constraints
     best = math.inf
     for inner in itertools.combinations(
@@ -34,8 +34,7 @@ def _brute_force(problem: WorkloadProblem) -> float:
         boundaries = (0, *inner, c.sequence_length)
         lengths = [y - x for x, y in zip(boundaries, boundaries[1:])]
         if all(c.min_chunk_tokens <= length <= c.max_chunk_tokens for length in lengths):
-            forward, backward = problem.pass_maxima(boundaries)
-            best = min(best, forward + backward)
+            best = min(best, problem.objective(boundaries))
     return best
 
 

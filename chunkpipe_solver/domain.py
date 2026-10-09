@@ -37,6 +37,16 @@ class PassCost:
             and self.routing == 0 and self.length_square == 0
         )
 
+    def dominated_by(self, other: PassCost) -> bool:
+        """Every coefficient is at most ``other``'s, so ``cost <= other.cost`` on every interval.
+
+        Rounding is monotone, so the inequality also holds for the floating-point costs.
+        """
+        return (
+            self.fixed <= other.fixed and self.linear <= other.linear and self.pair <= other.pair
+            and self.routing <= other.routing and self.length_square <= other.length_square
+        )
+
     def cost(self, start: float, end: float) -> float:
         length = end - start
         if not math.isfinite(start) or not math.isfinite(end) or length <= 0:
@@ -156,10 +166,26 @@ class StageCost:
 
 
 class PassLimits(NamedTuple):
-    """Upper limits on every chunk's forward and backward cost."""
+    """Per-group upper limits on every chunk's forward and backward cost.
 
-    forward: float
-    backward: float
+    ``forward[g]`` and ``backward[g]`` bound the cost of every stage in group
+    ``g``; ``math.inf`` leaves a group unconstrained.
+    """
+
+    forward: tuple[float, ...]
+    backward: tuple[float, ...]
+
+
+@dataclass(frozen=True)
+class PassGroup:
+    """Stages that share one device and therefore one 1F1B time slot.
+
+    A slot on the device runs one forward and one backward of its stages, so
+    the group's slot bound is ``max F + max B`` over its stages and chunks.
+    """
+
+    name: str
+    stages: tuple[int, ...]
 
 
 @dataclass(frozen=True)
@@ -207,10 +233,13 @@ class RecomputePolicy:
 
 @dataclass(frozen=True)
 class WorkloadProblem:
-    """Boundary problem with objective ``max_{p,i} F_{p,i} + max_{p,i} B_{p,i}``.
+    """Boundary problem with objective ``max_g (max_{p in g, i} F_{p,i} + max_{p in g, i} B_{p,i})``.
 
     ``F_{p,i}`` and ``B_{p,i}`` are the forward and backward costs of chunk ``i``
-    on stage ``p``.
+    on stage ``p``. A 1F1B slot pairs one forward with one backward on the same
+    device, so the two maxima are taken inside a device group ``g`` before the
+    maximum over groups; a forward peak on one device never shares a slot with
+    a backward peak on another.
     """
 
     constraints: ChunkConstraints
@@ -234,6 +263,76 @@ class WorkloadProblem:
                     f"stage {stage.name}: recompute cost over the configured sequence is not finite"
                 )
 
+    @cached_property
+    def groups(self) -> tuple[PassGroup, ...]:
+        """Device groups: stages sharing ``metadata['pp_rank']``, else one group per stage."""
+        ranks = [stage.metadata.get("pp_rank") for stage in self.stages]
+        if any(rank is None for rank in ranks):
+            return tuple(PassGroup(stage.name, (index,)) for index, stage in enumerate(self.stages))
+        members: dict[Any, list[int]] = {}
+        for index, rank in enumerate(ranks):
+            members.setdefault(rank, []).append(index)
+        return tuple(
+            PassGroup(
+                self.stages[indices[0]].name if len(indices) == 1 else f"device_{rank}",
+                tuple(indices),
+            )
+            for rank, indices in members.items()
+        )
+
+    @cached_property
+    def _stage_group(self) -> tuple[int, ...]:
+        owner = [0] * len(self.stages)
+        for group_index, group in enumerate(self.groups):
+            for stage_index in group.stages:
+                owner[stage_index] = group_index
+        return tuple(owner)
+
+    def _group_passes(self, group: PassGroup) -> tuple[list[PassCost], list[PassCost]]:
+        forward = [self.stages[index].forward_pass() for index in group.stages]
+        backward = [self.stages[index].backward_pass() for index in group.stages]
+        if self.recompute is not None:
+            backward += [self.stages[index].backward_pass(True) for index in group.stages]
+        return forward, backward
+
+    def _dominates(self, upper: PassGroup, lower: PassGroup) -> bool:
+        upper_forward, upper_backward = self._group_passes(upper)
+        lower_forward, lower_backward = self._group_passes(lower)
+        return all(
+            any(cost.dominated_by(bound) for bound in upper_forward) for cost in lower_forward
+        ) and all(
+            any(cost.dominated_by(bound) for bound in upper_backward) for cost in lower_backward
+        )
+
+    @cached_property
+    def search_groups(self) -> tuple[int, ...]:
+        """Groups that can be the bottleneck.
+
+        A group whose every forward and backward pass is coefficient-wise
+        dominated by another group's never has a larger slot bound; it is
+        dropped from the search (the first of two equal groups is kept).
+        """
+        groups = self.groups
+        kept = []
+        for index, group in enumerate(groups):
+            dominated = any(
+                other != index
+                and self._dominates(groups[other], group)
+                and (other < index or not self._dominates(group, groups[other]))
+                for other in range(len(groups))
+            )
+            if not dominated:
+                kept.append(index)
+        return tuple(kept)
+
+    def limits(self, forward: dict[int, float], backward: dict[int, float]) -> PassLimits:
+        """Limits on the listed groups; every other group is unconstrained."""
+        count = len(self.groups)
+        return PassLimits(
+            tuple(forward.get(index, math.inf) for index in range(count)),
+            tuple(backward.get(index, math.inf) for index in range(count)),
+        )
+
     def _recompute(self, index: int | None) -> bool:
         if self.recompute is None:
             return False
@@ -254,14 +353,29 @@ class WorkloadProblem:
             backward = max(backward, b)
         return forward, backward
 
+    def group_pass_costs(
+        self, start: float, end: float, index: int | None = None
+    ) -> tuple[tuple[float, float], ...]:
+        """Per group, the largest forward and largest backward cost of the chunk."""
+        recompute = self._recompute(index)
+        result = []
+        for group in self.groups:
+            forward = backward = -math.inf
+            for stage_index in group.stages:
+                f, b = self.stages[stage_index].pass_costs(start, end, recompute)
+                forward = max(forward, f)
+                backward = max(backward, b)
+            result.append((forward, backward))
+        return tuple(result)
+
     def within_limits(
         self, start: float, end: float, limits: PassLimits, index: int | None = None
     ) -> bool:
         recompute = self._recompute(index)
-        for stage in self.stages:
-            if stage.forward_pass().cost(start, end) > limits.forward:
+        for stage, group in zip(self.stages, self._stage_group):
+            if stage.forward_pass().cost(start, end) > limits.forward[group]:
                 return False
-            if stage.backward_pass(recompute).cost(start, end) > limits.backward:
+            if stage.backward_pass(recompute).cost(start, end) > limits.backward[group]:
                 return False
         return True
 
@@ -270,32 +384,35 @@ class WorkloadProblem:
     ) -> float | None:
         recompute = self._recompute(index)
         upper = cap
-        for stage in self.stages:
+        for stage, group in zip(self.stages, self._stage_group):
             for cost, limit in (
-                (stage.forward_pass(), limits.forward),
-                (stage.backward_pass(recompute), limits.backward),
+                (stage.forward_pass(), limits.forward[group]),
+                (stage.backward_pass(recompute), limits.backward[group]),
             ):
+                if limit == math.inf:
+                    continue
                 stage_upper = cost.max_end(start, limit, cap)
                 if stage_upper is None:
                     return None
                 upper = min(upper, stage_upper)
         return upper
 
-    def pass_maxima(self, boundaries: tuple[float, ...] | list[float]) -> tuple[float, float]:
-        """``(max_{p,i} F_{p,i}, max_{p,i} B_{p,i})`` of a boundary vector."""
-        forward = backward = -math.inf
+    def group_pass_maxima(
+        self, boundaries: tuple[float, ...] | list[float]
+    ) -> tuple[tuple[float, float], ...]:
+        """Per group ``(max_{p in g, i} F_{p,i}, max_{p in g, i} B_{p,i})`` of a boundary vector."""
+        maxima = [[-math.inf, -math.inf] for _ in self.groups]
         for index, (start, end) in enumerate(zip(boundaries, boundaries[1:])):
-            f, b = self.pass_costs(start, end, index)
-            forward = max(forward, f)
-            backward = max(backward, b)
-        return forward, backward
+            for slot, (f, b) in zip(maxima, self.group_pass_costs(start, end, index)):
+                slot[0] = max(slot[0], f)
+                slot[1] = max(slot[1], b)
+        return tuple((f, b) for f, b in maxima)
 
     def objective(self, boundaries: tuple[float, ...] | list[float]) -> float:
-        forward, backward = self.pass_maxima(boundaries)
-        return forward + backward
+        return max(f + b for f, b in self.group_pass_maxima(boundaries))
 
-    def pass_lower_bounds(self) -> tuple[float, float]:
-        """Averaging lower bounds on ``max F`` and ``max B`` for any boundary vector."""
+    def pass_lower_bounds(self) -> tuple[tuple[float, float], ...]:
+        """Per group, averaging lower bounds on ``max F`` and ``max B`` for any boundary vector."""
         c = self.constraints
         mean_length = c.sequence_length / c.chunk_count
 
@@ -307,17 +424,22 @@ class WorkloadProblem:
                 + cost.length_square * mean_length * mean_length
             )
 
-        forward = max(bound(stage.forward_pass()) for stage in self.stages)
-        backward = max(bound(stage.backward_pass()) for stage in self.stages)
-        return forward, backward
+        return tuple(
+            (
+                max(bound(self.stages[index].forward_pass()) for index in group.stages),
+                max(bound(self.stages[index].backward_pass()) for index in group.stages),
+            )
+            for group in self.groups
+        )
 
-    def forward_is_zero(self) -> bool:
-        return all(stage.forward_pass().is_zero for stage in self.stages)
+    def forward_is_zero(self, group: int) -> bool:
+        return all(self.stages[index].forward_pass().is_zero for index in self.groups[group].stages)
 
-    def backward_is_zero(self) -> bool:
+    def backward_is_zero(self, group: int) -> bool:
+        stages = [self.stages[index] for index in self.groups[group].stages]
         if self.recompute is not None and self.recompute.keep_activations_chunks < self.constraints.chunk_count:
-            return all(stage.backward_pass(True).is_zero for stage in self.stages)
-        return all(stage.backward_pass().is_zero for stage in self.stages)
+            return all(stage.backward_pass(True).is_zero for stage in stages)
+        return all(stage.backward_pass().is_zero for stage in stages)
 
 
 @dataclass(frozen=True)

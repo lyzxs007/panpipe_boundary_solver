@@ -92,9 +92,11 @@ class ForwardBackwardObjectiveTest(unittest.TestCase):
         )
         grid = GridThresholdSolver().solve(problem, {})
         self.assertEqual(grid.objective, _brute_force(problem))
-        forward, backward = problem.pass_maxima(grid.boundaries)
+        maxima = dict(zip((group.name for group in problem.groups), problem.group_pass_maxima(grid.boundaries)))
+        forward, backward = maxima[grid.metadata["bottleneck_group"]]
         self.assertEqual(grid.metadata["forward_max"], forward)
         self.assertEqual(grid.metadata["backward_max"], backward)
+        self.assertEqual(grid.objective, max(f + b for f, b in maxima.values()))
 
     def test_length_square_cost_and_max_end(self) -> None:
         stage = StageCost("p0", 0.5, 2.0, 0.25, length_square=0.75, forward_length_square=0.75)
@@ -111,9 +113,9 @@ class ForwardBackwardObjectiveTest(unittest.TestCase):
         for case in range(40):
             stages = tuple(_random_stage(rng, f"p{index}") for index in range(rng.randint(1, 3)))
             problem = WorkloadProblem(ChunkConstraints(12, 3, 1, 1, 12), stages)
-            forward, backward = problem.pass_lower_bounds()
+            bound = max(forward + backward for forward, backward in problem.pass_lower_bounds())
             with self.subTest(case=case):
-                self.assertLessEqual(forward + backward, _brute_force(problem) * (1 + 1e-12) + 1e-12)
+                self.assertLessEqual(bound, _brute_force(problem) * (1 + 1e-12) + 1e-12)
 
     def test_forward_part_cannot_exceed_total(self) -> None:
         for field in ("forward_fixed", "forward_linear", "forward_pair", "forward_routing", "forward_length_square"):
