@@ -149,7 +149,9 @@ def _routing_delta(
     else:
         raise ConfigError(f"unsupported routing fluctuation mode: {mode!r}")
     factor = float(routing.get("correlation_factor", 1.0))
-    return 3 * 3 * hidden * moe_ffn * c_g * math.sqrt(topk) * factor
+    # 每个 token-expert 对的 forward 是 2(g+1)·h·d_moe（gate/up/down 三个投影 × 乘加 2），
+    # 乘 fwd 1 + bwd 2 的 3 倍率后为 3·6·h·d_moe；故这里的系数是 3 * 6 而非 3 * 3。
+    return 3 * 6 * hidden * moe_ffn * c_g * math.sqrt(topk) * factor
 
 
 def _positive(mapping: dict[str, Any], key: str) -> int:
