@@ -21,47 +21,49 @@ _MOE_TERM_RE = re.compile(r"^\[([\d\s,]*)\](?:\s*\*\s*(\d+))?$")
 
 
 def build_static_problem(config: InputConfig) -> WorkloadProblem:
-    # 从配置中取出各功能分区，便于后续独立读取
+    # Pull each config section out for independent reads below.
     training = config.section("training")
     parallel = config.section("parallel")
     workload = config.section("workload_model")
     chunking = config.section("chunking")
-    # execution_semantics 为可选项，缺省时用空字典占位
+    # execution_semantics is optional; default to an empty mapping when absent.
     execution = config.raw.get("execution_semantics", {})
     if not isinstance(execution, dict):
         raise ConfigError("execution_semantics must be a mapping")
 
-    # 当前解析模型仅支持 pretrain 阶段
+    # The current analytic model supports the pretrain phase only.
     if training.get("phase") != "pretrain":
         raise ConfigError("the current analytic model supports training.phase: pretrain only")
-    # 布尔形式的激活重计算开关不再支持；请改用 training.keep_activations_chunks
+    # The boolean activation-recomputation flag is no longer supported; use
+    # training.keep_activations_chunks instead.
     if training.get("activation_recomputation") is True:
         raise ConfigError(
             "boolean activation_recomputation is unsupported; set "
             "training.keep_activations_chunks instead (chunk_count keeps every activation, "
             "0 recomputes every chunk)"
         )
-    # 目标度量单位，只允许 flops 或 equivalent_flops
+    # Objective unit; only flops or equivalent_flops are allowed.
     objective_unit = str(workload.get("objective_unit", "flops"))
     if objective_unit not in {"flops", "equivalent_flops"}:
         raise ConfigError("workload_model.objective_unit must be flops or equivalent_flops")
-    # 目标固定为 max F + max B；显式填写时只能是这个值
+    # The objective is fixed to max F + max B; an explicit value must match it.
     objective = workload.get("objective", "forward_backward_minimax")
     if objective != "forward_backward_minimax":
         raise ConfigError("workload_model.objective must be forward_backward_minimax")
 
-    # 系数来源决定 stage 数据是从静态图计算还是使用预声明覆盖值
+    # The coefficient source decides whether stage data is computed from the
+    # static graph or read from predeclared overrides.
     coefficient_source = str(
         workload.get("accounting", {}).get("coefficient_source", "static_graph")
     )
-    # 预置默认值，两条分支中未被赋值的字段仍保持有效
+    # Seed defaults so fields left unassigned in either branch stay valid.
     model: dict[str, Any] = {}
     layer_terms: dict[str, float] = {}
     capabilities: dict[str, str] = {}
     pipeline_meta: dict[str, Any] | None = None
     adapter = None
     if coefficient_source == "static_graph":
-        # 静态图路径需要通过 loader 加载模型并由适配器解析
+        # The static-graph path loads the model via a loader and resolves it through the adapter.
         model_section = config.section("model")
         loader = model_section.get("loader")
         if not isinstance(loader, str) or not loader:
@@ -70,39 +72,39 @@ def build_static_problem(config: InputConfig) -> WorkloadProblem:
             )
         adapter = create_model_adapter(loader)
         model = adapter.load_model(config)
-        # 依据并行配置划分虚拟 stage 并得到 decoder 层边界
+        # Split virtual stages from the parallel config and derive decoder-layer boundaries.
         virtual_stages, layout_spec = _resolve_virtual_stages(parallel, model)
         boundaries = _decoder_boundaries_of(virtual_stages)
-        # 校验划分边界是否与模型结构兼容
+        # Validate that the partition boundaries are compatible with the model structure.
         adapter.validate_partition(boundaries, model)
         architecture = config.raw.get("architecture", {})
         if not isinstance(architecture, dict):
             raise ConfigError("architecture must be a mapping")
-        # 计算每层系数，用于估算各 stage 的工作负载
+        # Compute per-layer coefficients to estimate each stage's workload.
         coefficients = build_layer_coefficients(
             model, parallel, execution, workload, architecture
         )
         stages = _build_stages(
             virtual_stages, model, coefficients, adapter, workload, parallel
         )
-        # 保留系数明细与注意力能力信息，供 metadata 输出
+        # Keep coefficient detail and attention-capability info for metadata output.
         layer_terms = coefficients.terms
         capabilities = coefficients.attention_capabilities
         pipeline_meta = _pipeline_metadata(parallel, virtual_stages, layout_spec)
     elif coefficient_source in _PREDECLARED_SOURCES:
-        # 覆盖路径直接使用预声明的 stage 值，跳过模型加载
+        # The override path uses predeclared stage values directly, skipping model loading.
         stages = _override_stages(workload, coefficient_source)
         pp = int(parallel.get("pipeline_parallel", len(stages)))
-        # 覆盖的 stage 数必须与流水线并行度一致
+        # The number of overridden stages must match the pipeline parallelism degree.
         if len(stages) != pp:
             raise ConfigError("coefficient override stage count must equal pipeline_parallel")
         boundaries = _optional_pipeline_boundaries(parallel, pp)
     else:
         raise ConfigError(f"unsupported coefficient source: {coefficient_source!r}")
 
-    # 汇总切分约束与元数据，仅在对应信息存在时才写入 metadata
+    # Collect chunking constraints and metadata, writing to metadata only when present.
     constraints = _constraints(chunking, training, model, parallel)
-    # 解析 ChunkPipe 激活重计算策略（None 表示不重算）
+    # Parse the ChunkPipe activation-recompute policy (None means no recompute).
     recompute = _recompute_policy(training, constraints.chunk_count)
     metadata: dict[str, Any] = {
         "model_source": model.get("_source_path"),
@@ -118,7 +120,7 @@ def build_static_problem(config: InputConfig) -> WorkloadProblem:
         metadata["attention_capabilities"] = capabilities
     if pipeline_meta is not None:
         metadata["pipeline"] = pipeline_meta
-    # 构造问题对象并做自检后返回
+    # Build the problem object, self-check it, and return.
     problem = WorkloadProblem(
         constraints=constraints,
         stages=tuple(stages),
@@ -496,7 +498,7 @@ def _add_stage_modules(
         square = forward_square = 0.0
         audit: dict[str, float] = {}
         if include_logits and vstage.loss:
-            # 输出 logits 的 fwd+bwd 为 6*H*V，forward 为裸 GEMM 2*H*V
+            # Output logits: fwd+bwd is 6*H*V, forward is the bare GEMM 2*H*V.
             linear += 6 * hidden * vocab * (total_mtp + 1)
             forward_linear += 2 * hidden * vocab * (total_mtp + 1)
         # Stages without MTP blocks are left untouched; MTP is never assumed.
@@ -574,7 +576,7 @@ def _mtp_block_cost(
     forward_pair = coefficients.core_pair_forward + (
         coefficients.owner_pair_forward if has_indexer else 0.0
     )
-    # MTP 拼接投影：fwd+bwd 为 12*hidden^2（3 * 4*hidden^2），forward 为裸 4*hidden^2
+    # MTP concatenation projection: fwd+bwd is 12*hidden^2 (3 * 4*hidden^2), forward is the bare 4*hidden^2.
     concat_merged = 12 * hidden ** 2
     concat_forward = 4 * hidden ** 2
     return (
