@@ -92,11 +92,57 @@ parallel:
     layout: "Etttt|ttt|(tttt|)*5tttt|(tttt|)*7ttmL"
 ```
 
-`pipeline_partition` 有三种写法，描述 `PP × VPP` 个虚拟阶段：
+`pipeline_partition` 描述 `PP × VPP` 个虚拟阶段，有三种 `mode`：`layout`、`explicit`（缺省）、`uniform`。只要写了 `layout` 字符串，不管 `mode` 写的是什么都按 layout 走。
 
-1. **layout 字符串（推荐，可表达不均匀/交织切分）**：Megatron `--pipeline-model-parallel-layout` 语法。每个 `|` 分隔一个虚拟阶段，单字符 `E`=embedding、`t`=decoder 层、`m`=MTP、`L`=输出 logits；`(group)*N` 把 group 重复 N 次。所有 `t` 之和必须等于 `num_decoder_layers`。阶段按 vpp-rank 外层、pp-rank 内层编号：扁平序号 `i` 对应 `pp_rank = i % PP`、`vpp_rank = i // PP`。
-2. **默认 VPP 均匀切分**：给 `virtual_pipeline_parallel > 1` 但不给 layout，用 `mode: uniform`（层数需整除）或 `mode: explicit` 给长度 `PP*VPP+1` 的 `decoder_layer_boundaries`；模块归属用 `module_placement`。
-3. **单一 PP（VPP=1）**：`decoder_layer_boundaries` 长度 `PP+1`，`module_placement` 用 stage 序号。
+所有写法共用一套虚拟阶段编号：扁平序号 `i` 对应 `pp_rank = i % PP`、`vpp_rank = i // PP`（vpp-rank 在外层、pp-rank 在内层）。VPP=1 时 `i` 就是 stage 序号。
+
+**写法 1：`mode: layout`（可表达不均匀切分和模块放置）**
+
+```yaml
+pipeline_partition:
+  mode: layout
+  layout: "Etttt|ttt|(tttt|)*5tttt|(tttt|)*7ttmL"
+```
+
+- Megatron `--pipeline-model-parallel-layout` 语法。`|` 分隔虚拟阶段，`E`=embedding、`t`=一层 decoder、`m`=MTP、`L`=输出 logits；`(group)*N` 把 group 重复 N 次。
+- 阶段个数必须等于 `PP*VPP`，`t` 的总数必须等于 `num_decoder_layers`。
+- embedding / logits / MTP 放在哪由字符串里的 `E`/`L`/`m` 决定，这时 `module_placement` 不生效。
+- 也可以不写在 `pipeline_partition` 里，直接写 `parallel.pipeline_model_parallel_layout`，效果一样。
+
+**写法 2：`mode: explicit`（显式给 decoder 层边界）**
+
+```yaml
+# 例：GLM-5.2，PP=8，VPP=1，78 层
+pipeline_partition:
+  mode: explicit
+  decoder_layer_boundaries: [0, 10, 18, 26, 34, 46, 58, 70, 78]
+  module_placement:
+    embedding_stage: 0
+    output_logits_stage: 7
+    mtp_stage: 7
+```
+
+- `decoder_layer_boundaries` 长度必须是 `PP*VPP+1`，从 0 开始、到 `num_decoder_layers` 结束、严格递增。第 `i` 段 `[b_i, b_{i+1})` 就是第 `i` 个虚拟阶段的 decoder 层。
+- VPP>1 时同样按扁平序号写。比如 PP=4、VPP=2、16 层，`[0, 2, 4, 6, 8, 10, 12, 14, 16]` 表示 pp_rank 0 拿 `[0,2)` 和 `[8,10)`，pp_rank 3 拿 `[6,8)` 和 `[14,16)`。只给 `PP+1` 个边界会直接报错。
+- `module_placement` 填的是扁平虚拟阶段序号，取值范围 `[0, PP*VPP)`。不写时 `embedding_stage` 默认 0，`output_logits_stage` 和 `mtp_stage` 默认最后一个虚拟阶段 `PP*VPP-1`。整个块都可以省略。
+- MTP 的全部层（`mtp_num_layers`，从模型配置读）整块放在 `mtp_stage` 上，不能拆到多个阶段。
+
+**写法 3：`mode: uniform`（均匀切分）**
+
+```yaml
+pipeline_partition:
+  mode: uniform
+  module_placement: { embedding_stage: 0, output_logits_stage: 7, mtp_stage: 7 }
+```
+
+- 按 `num_decoder_layers / (PP*VPP)` 均匀切，层数必须能整除，否则报错。DeepSeek-V3 的 61 层不能整除，只能用 layout 或 explicit。
+- `module_placement` 规则同 explicit。
+
+**三种写法都会做的检查**
+
+- 边界从 0 到 `num_decoder_layers`、严格递增（每个阶段至少一层）。
+- 带 Indexer 的模型（`dsa_indexer_topk_freq > 1`，如 GLM-5.2）要满足 IndexShare 约束：每个阶段的起始层必须是拥有 Indexer 的层，否则报 `violates IndexShare`。上面 GLM-5.2 例子里的 10、18、26… 都是按这个约束挑的。
+- 用 `coefficient_source: predeclared` 时不走上面的逻辑，`pipeline_partition` 可以省略；如果写了，必须是 `mode: explicit` 且边界长度为 `PP+1`，只作元数据。
 
 目标按物理设备分组：同一 `pp_rank` 的虚拟阶段共用一台设备、共用时间片，`max F` 与 `max B` 在设备内取、再对设备取最大。
 
