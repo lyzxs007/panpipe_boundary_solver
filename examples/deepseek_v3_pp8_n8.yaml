@@ -1,49 +1,50 @@
-# 输入配置协议版本；当前求解器要求使用 v1。
+# Input schema version; the solver requires v1.
 schema_version: chunkpipe-boundary-input/v1
 
-# 模型配置相关字段。
+# Model configuration.
 model:
-  # 外部模型配置加载器；使用轻量 LoongForge YAML 适配器。
+  # External model config loader; uses the lightweight LoongForge YAML adapter.
   loader: loongforge
-  # DeepSeek-V3 的 LoongForge 模型 YAML 路径；相对本输入文件所在目录。
-  config_path: ../../code/chunkpipe_nonuniform/LoongForge/configs/models/deepseek3/deepseek_v3.yaml
-  # 对外部模型配置进行身份校验，防止误读其他模型。
+  # LoongForge model YAML for DeepSeek-V3, relative to this input file.
+  config_path: ../../chunkpipe_nonuniform/LoongForge/configs/models/deepseek3/deepseek_v3.yaml
+  # Identity check on the external model config, so the wrong model is not read.
   expected:
-    # 期望的模型族，对应外部配置中的 model_type。
+    # Expected model family, matched against model_type in the external config.
     family: deepseek
-    # 期望的 decoder 层数。
+    # Expected number of decoder layers.
     num_decoder_layers: 61
-    # 期望的隐藏层维度。
+    # Expected hidden size.
     hidden_size: 7168
-  # 训练启动前已知的静态覆盖项，不是 GPU 实测参数。
+  # Static overrides known before training starts; not measured on GPU.
   runtime_overrides:
-    # MoE router 为每个 token 选择的专家数量。
+    # Number of experts the MoE router selects per token.
     moe_router_topk: 8
-    # 词表 padding 配置。
+    # Vocabulary padding.
     padded_vocab:
       make_vocab_size_divisible_by: 128
-    # 词表输出投影使用的 tensor parallel 度数。
+    # Tensor parallel degree of the vocabulary output projection.
     tensor_parallel_for_vocab: 8
 
-# 模型家族与注意力结构正交声明：DeepSeek-V3 使用 MLA 投影、Dense Attention Core，无 Indexer。
+# Attention structure is declared independently of the model family:
+# DeepSeek-V3 uses MLA projection, a dense attention core and no Indexer.
 architecture:
   attention:
     projection: mla
     core: dense
     indexer: none
 
-# 训练任务配置。
+# Training job.
 training:
   phase: pretrain
   sequence_length: 1048576
   micro_batch_size: 1
   precision: bf16
-  # 激活重计算策略：保留最后 keep_activations_chunks 个 chunk 的激活，
-  # 前 chunk_count - keep_activations_chunks 个 chunk 在反向时重跑一次前向。
-  # 设为 0 表示全部 chunk 都重算（本例即"全部 chunk 重计算"）。
+  # Activation recomputation: keep activations for the last keep_activations_chunks
+  # chunks; the first chunk_count - keep_activations_chunks chunks rerun the forward
+  # pass during backward. 0 means every chunk is recomputed (as in this example).
   keep_activations_chunks: 0
 
-# 分布式并行配置。
+# Distributed parallelism.
 parallel:
   tensor_parallel: 8
   pipeline_parallel: 8
@@ -54,31 +55,32 @@ parallel:
   data_parallel: 1
   sequence_parallel: true
   pipeline_partition:
-    # 使用 Megatron pipeline-model-parallel-layout 字符串描述 PP=8、VPP=2 的
-    # 16 个虚拟流水阶段；E=embedding，t=decoder 层，m=MTP，L=输出 logits/loss。
-    # 每个 "|" 分隔一个虚拟阶段，(tttt|)*5 表示重复 5 次。
+    # A Megatron pipeline-model-parallel-layout string describing the 16 virtual
+    # stages of PP=8, VPP=2; E=embedding, t=decoder layer, m=MTP, L=output logits/loss.
+    # Each "|" ends a virtual stage; (tttt|)*5 repeats the group 5 times.
     mode: layout
     layout: "Etttt|ttt|(tttt|)*5tttt|(tttt|)*7ttmL"
-    # 说明：layout 已经隐含 embedding / MTP / 输出 logits 的阶段归属，
-    # 因此不再需要 module_placement；层数总和必须等于 num_decoder_layers=61。
+    # The layout already places embedding / MTP / output logits, so module_placement
+    # is not needed; the layer count must sum to num_decoder_layers=61.
 
-# 注意力执行语义；这里只记录静态建模口径，不启动实际训练 kernel。
+# Attention execution semantics; only records the static modeling basis, no kernel is launched.
 execution_semantics:
   attention:
     backend: analytic
     kv_cache_mode: latent
 
-# workload 代价模型和目标配置。
+# Workload cost model and objective.
 workload_model:
   objective_unit: flops
-  # 优化目标：max_{p,i} F_{p,i} + max_{p,i} B_{p,i}，F/B 为 Chunk i 在 stage p 上的前向/反向代价。
+  # Objective: max over devices g of (max_{p in g, i} F_{p,i} + max_{p in g, i} B_{p,i}),
+  # where F/B are the forward/backward costs of chunk i on stage p.
   objective: forward_backward_minimax
   accounting:
-    # 从模型静态结构、层配置和并行配置自动构造 stage 系数。
+    # Build stage coefficients from the static model structure, layer config and parallelism.
     coefficient_source: static_graph
     per_chunk_fixed_cost:
       mode: zero
-    # 本例只计入 decoder block，不计 output logits 和 MTP 附加模块。
+    # Charge output logits and MTP to the stages that hold them.
     include_output_logits: true
     include_mtp: true
   moe_routing:
@@ -86,13 +88,13 @@ workload_model:
       mode: uniform
     sampling_fluctuation:
       mode: disabled
-  # 只有 objective_unit 改为 equivalent_flops 时才使用这些训练前先验。
+  # Pre-training priors; only used when objective_unit is equivalent_flops.
   analytic_efficiency_priors:
     gemm: 1.0
     indexer: 1.0
     sparse_attention: 1.0
 
-# Chunk 边界和 Chunk 长度约束。
+# Chunk boundaries and chunk length constraints.
 chunking:
   chunk_count:
     mode: fixed
@@ -106,7 +108,7 @@ chunking:
     max_chunk_tokens:
       mode: disabled
 
-# 求解器配置。
+# Solver.
 solver:
   algorithm: auto
   integer:
@@ -116,7 +118,7 @@ solver:
   fallback:
     max_grid_states: 200000
 
-# 输出产物路径。
+# Output paths.
 artifacts:
   output_path: ../outputs/deepseek_v3_pp8_n8_boundaries.yaml
   coefficient_snapshot_path: ../outputs/deepseek_v3_pp8_n8_coefficients.yaml

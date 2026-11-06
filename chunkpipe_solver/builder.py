@@ -5,7 +5,7 @@ import re
 from typing import Any
 
 from .adapters import create_model_adapter
-from .coefficients import LayerCoefficients, build_layer_coefficients
+from .coefficients import LayerCoefficients, build_layer_coefficients, build_layer_type_coefficients
 from .config import InputConfig
 from .domain import ChunkConstraints, RecomputePolicy, StageCost, WorkloadProblem
 from .errors import ConfigError
@@ -58,8 +58,8 @@ def build_static_problem(config: InputConfig) -> WorkloadProblem:
     )
     # Seed defaults so fields left unassigned in either branch stay valid.
     model: dict[str, Any] = {}
-    layer_terms: dict[str, float] = {}
-    capabilities: dict[str, str] = {}
+    layer_terms: dict[str, Any] = {}
+    capabilities: dict[str, Any] = {}
     pipeline_meta: dict[str, Any] | None = None
     adapter = None
     if coefficient_source == "static_graph":
@@ -81,15 +81,21 @@ def build_static_problem(config: InputConfig) -> WorkloadProblem:
         if not isinstance(architecture, dict):
             raise ConfigError("architecture must be a mapping")
         # Compute per-layer coefficients to estimate each stage's workload.
-        coefficients = build_layer_coefficients(
-            model, parallel, execution, workload, architecture
+        layer_coefficients, mtp_coefficients, labels, table = _resolve_layer_coefficients(
+            architecture, model, adapter, parallel, execution, workload
         )
         stages = _build_stages(
-            virtual_stages, model, coefficients, adapter, workload, parallel
+            virtual_stages, model, layer_coefficients, adapter, workload, parallel,
+            mtp_coefficients, labels,
         )
         # Keep coefficient detail and attention-capability info for metadata output.
-        layer_terms = coefficients.terms
-        capabilities = coefficients.attention_capabilities
+        # Hybrid models report both per layer type.
+        if table is None:
+            layer_terms = mtp_coefficients.terms
+            capabilities = mtp_coefficients.attention_capabilities
+        else:
+            layer_terms = {label: entry.terms for label, entry in table.items()}
+            capabilities = {label: entry.attention_capabilities for label, entry in table.items()}
         pipeline_meta = _pipeline_metadata(parallel, virtual_stages, layout_spec)
     elif coefficient_source in _PREDECLARED_SOURCES:
         # The override path uses predeclared stage values directly, skipping model loading.
@@ -321,10 +327,96 @@ def _optional_pipeline_boundaries(
     return list(values)
 
 
+def _resolve_layer_coefficients(
+    architecture: dict[str, Any], model: dict[str, Any], adapter: Any,
+    parallel: dict[str, Any], execution: dict[str, Any], workload: dict[str, Any],
+) -> tuple[
+    list[LayerCoefficients], LayerCoefficients, list[str] | None, dict[str, LayerCoefficients] | None
+]:
+    """Coefficients of every decoder layer and of the MTP block.
+
+    Returns ``(per_layer, mtp, labels, table)``. A model with one attention type
+    uses ``architecture.attention`` for every layer (``labels`` and ``table`` are
+    ``None``). A hybrid model declares ``architecture.layer_types`` (label ->
+    attention spec); the per-layer labels come from ``architecture.layer_pattern``
+    or, failing that, from the adapter's ``layer_types(model)``.
+    """
+    layers = int(model["num_layers"])
+    specs = architecture.get("layer_types")
+    pattern = architecture.get("layer_pattern")
+    derive = getattr(adapter, "layer_types", None)
+    derived = derive(model) if callable(derive) else None
+    if specs is None:
+        if pattern is not None or architecture.get("mtp_layer_type") is not None:
+            raise ConfigError("architecture.layer_pattern / mtp_layer_type require architecture.layer_types")
+        if derived is not None and len(set(derived)) > 1:
+            kinds = sorted(set(derived))
+            raise ConfigError(
+                f"the model mixes attention layer types {kinds}; declare architecture.layer_types "
+                "with one attention spec per label"
+            )
+        single = build_layer_coefficients(model, parallel, execution, workload, architecture)
+        return [single] * layers, single, None, None
+
+    if architecture.get("attention"):
+        raise ConfigError("declare either architecture.attention or architecture.layer_types, not both")
+    table = build_layer_type_coefficients(model, parallel, execution, workload, specs)
+    if pattern is not None:
+        if not isinstance(pattern, list) or any(not isinstance(label, str) for label in pattern):
+            raise ConfigError("architecture.layer_pattern must be a list of layer-type labels")
+        labels = list(pattern)
+    elif derived is not None:
+        labels = list(derived)
+    elif len(table) == 1:
+        labels = [next(iter(table))] * layers
+    else:
+        raise ConfigError(
+            "the model config does not describe per-layer attention types; "
+            "declare architecture.layer_pattern"
+        )
+    if len(labels) != layers:
+        raise ConfigError(f"layer type pattern has {len(labels)} entries, but the model has {layers} layers")
+    mtp_label = architecture.get("mtp_layer_type")
+    if mtp_label is None:
+        derive_mtp = getattr(adapter, "mtp_layer_type", None)
+        mtp_label = derive_mtp(model) if callable(derive_mtp) and pattern is None else None
+    if mtp_label is None:
+        # An MTP block mirrors the last decoder layer.
+        mtp_label = labels[-1]
+    for label in set(labels) | {mtp_label}:
+        if label not in table:
+            raise ConfigError(
+                f"layer type {label!r} has no entry in architecture.layer_types "
+                f"(declared: {sorted(table)})"
+            )
+    _check_compress_ratios(model, specs, labels, mtp_label)
+    return [table[label] for label in labels], table[mtp_label], labels, table
+
+
+def _check_compress_ratios(
+    model: dict[str, Any], specs: dict[str, Any], labels: list[str], mtp_label: str,
+) -> None:
+    """Each layer's declared ``compress_ratio`` must match the model's ratio list."""
+    ratios = model.get("csa_compress_ratios")
+    if not isinstance(ratios, list) or not ratios:
+        return
+    positions = list(enumerate(labels)) + [(len(labels), mtp_label)]
+    for index, label in positions:
+        actual = ratios[min(index, len(ratios) - 1)]
+        declared = specs[label].get("compress_ratio", 0)
+        if declared != actual:
+            where = "the MTP block" if index == len(labels) else f"decoder layer {index}"
+            raise ConfigError(
+                f"{where} has csa_compress_ratio {actual}, but layer type {label!r} "
+                f"declares compress_ratio {declared}"
+            )
+
+
 def _build_stages(
     virtual_stages: list[VirtualStage], model: dict[str, Any],
-    coefficients: LayerCoefficients, adapter: Any, workload: dict[str, Any],
-    parallel: dict[str, Any],
+    layer_coefficients: list[LayerCoefficients], adapter: Any, workload: dict[str, Any],
+    parallel: dict[str, Any], mtp_coefficients: LayerCoefficients,
+    layer_labels: list[str] | None = None,
 ) -> list[StageCost]:
     moe_pattern = _moe_pattern(model)
     routing = workload.get("moe_routing", {})
@@ -335,7 +427,6 @@ def _build_stages(
     if fixed_mode != "zero":
         raise ConfigError("runtime fixed costs are forbidden; use per_chunk_fixed_cost.mode: zero")
     vpp = int(parallel.get("virtual_pipeline_parallel", 1))
-    has_indexer = coefficients.attention_capabilities.get("indexer") != "none"
     skew = _indexer_tp_skew(parallel)
     stages: list[StageCost] = []
     for vstage in virtual_stages:
@@ -343,11 +434,16 @@ def _build_stages(
         forward_linear = forward_pair = forward_routing = 0.0
         indexer_pair = indexer_pair_forward = 0.0
         owners = moe_layers = 0
+        type_counts: dict[str, int] = {}
         for layer in range(vstage.decoder_start, vstage.decoder_end):
+            coefficients = layer_coefficients[layer]
+            has_indexer = _has_indexer(coefficients)
             owner = adapter.indexer_owner(layer, model) if has_indexer else False
             is_moe = moe_pattern[layer]
             owners += int(owner)
             moe_layers += int(is_moe)
+            if layer_labels is not None:
+                type_counts[layer_labels[layer]] = type_counts.get(layer_labels[layer], 0) + 1
             if is_moe:
                 linear += coefficients.moe_owner_linear if owner else coefficients.moe_skip_linear
                 routing_delta += coefficients.moe_routing_delta
@@ -371,6 +467,16 @@ def _build_stages(
                 forward_pair += coefficients.owner_pair_forward
                 indexer_pair += coefficients.owner_pair
                 indexer_pair_forward += coefficients.owner_pair_forward
+        metadata: dict[str, Any] = {
+            "decoder_range": [vstage.decoder_start, vstage.decoder_end],
+            "pp_rank": vstage.pp_rank,
+            "vpp_rank": vstage.vpp_rank,
+            "indexer_layers": owners,
+            "moe_layers": moe_layers,
+            "modules": vstage.module_labels(),
+        }
+        if layer_labels is not None:
+            metadata["layer_types"] = type_counts
         stages.append(StageCost(
             name=_stage_name(vstage, vpp), fixed=0.0, linear=linear, pair=pair,
             routing=routing_delta,
@@ -378,19 +484,17 @@ def _build_stages(
             forward_routing=forward_routing,
             length_square=skew * indexer_pair,
             forward_length_square=skew * indexer_pair_forward,
-            metadata={
-                "decoder_range": [vstage.decoder_start, vstage.decoder_end],
-                "pp_rank": vstage.pp_rank,
-                "vpp_rank": vstage.vpp_rank,
-                "indexer_layers": owners,
-                "moe_layers": moe_layers,
-                "modules": vstage.module_labels(),
-            },
+            metadata=metadata,
         ))
     _add_stage_modules(
-        stages, virtual_stages, model, workload, coefficients, moe_pattern, has_indexer, skew,
+        stages, virtual_stages, model, workload, mtp_coefficients, moe_pattern,
+        _has_indexer(mtp_coefficients), skew,
     )
     return stages
+
+
+def _has_indexer(coefficients: LayerCoefficients) -> bool:
+    return coefficients.attention_capabilities.get("indexer") != "none"
 
 
 def _tensor_parallel(parallel: dict[str, Any]) -> int:
@@ -547,7 +651,7 @@ def _mtp_block_cost(
     assumptions are made explicit here:
 
     - the FFN type follows the last decoder layer, which an MTP block mirrors;
-    - the block owns an indexer whenever the architecture has one, because it
+    - the block owns an indexer whenever its layer type has one, because it
       attends over its own shifted positions and cannot reuse an IndexShare
       index computed by the decoder stack.
     """
