@@ -58,7 +58,8 @@ def build_layer_coefficients(
     projection = attention.projection_linear / rho_gemm
     core_linear = attention.sparse_linear / rho_core
     core_pair = attention.core_pair / rho_core
-    base = projection + core_linear
+    hyper_forward = _hyper_connection_forward(model, hidden) / rho_gemm
+    base = projection + core_linear + 3 * hyper_forward
     owner_extra = (
         attention.index_projection / rho_gemm
         + attention.index_backward / rho_index
@@ -70,23 +71,28 @@ def build_layer_coefficients(
     projection_forward = attention.projection_linear_forward / rho_gemm
     core_linear_forward = attention.sparse_linear_forward / rho_core
     core_pair_forward = attention.core_pair_forward / rho_core
-    base_forward = projection_forward + core_linear_forward
+    base_forward = projection_forward + core_linear_forward + hyper_forward
     # ``owner_pair`` is forward-only; ``index_backward`` has no forward part.
     owner_extra_forward = attention.index_projection_forward / rho_gemm
     owner_pair_forward = attention.owner_pair / rho_index
 
+    # Latent MoE (Kimi K3): routed experts run at ``moe_latent_size`` behind one
+    # per-token fc1 (hidden -> latent) and fc2 (latent -> hidden).
+    latent = _nonnegative(model, "moe_latent_size", 0)
+    expert_width = latent or hidden
+    latent_forward = 2 * 2 * hidden * latent
     dense_mlp = 3 * 6 * hidden * dense_ffn
     router = 3 * 2 * hidden * experts
-    routed = 3 * 6 * hidden * moe_ffn * router_topk
+    routed = 3 * 6 * expert_width * moe_ffn * router_topk + 3 * latent_forward
     shared = 3 * 6 * hidden * shared_ffn
     moe_mlp = router + routed + shared
-    delta = _routing_delta(model, parallel, workload, hidden, moe_ffn, router_topk) / rho_gemm
+    delta = _routing_delta(model, parallel, workload, expert_width, moe_ffn, router_topk) / rho_gemm
 
     # The merged GEMM terms carry the standard fwd 1 + bwd 2 multiplier, so the
     # forward pass is the bare ``2*M*N*K`` GEMM count (up/gate/down = 6*H*F).
     dense_mlp_forward = 6 * hidden * dense_ffn
     router_forward = 2 * hidden * experts
-    routed_forward = 6 * hidden * moe_ffn * router_topk
+    routed_forward = 6 * expert_width * moe_ffn * router_topk + latent_forward
     shared_forward = 6 * hidden * shared_ffn
     moe_mlp_forward = router_forward + routed_forward + shared_forward
     # The routing-fluctuation delta is charged like the MoE GEMMs it models.
@@ -105,6 +111,9 @@ def build_layer_coefficients(
     })
     if "effective_topk" not in terms:
         terms["effective_topk"] = 0.0
+    if hyper_forward:
+        terms["hyper_connections"] = 3 * hyper_forward
+        terms["hyper_connections_forward"] = hyper_forward
 
     return LayerCoefficients(
         dense_linear=base + dense_mlp / rho_gemm,
@@ -124,6 +133,48 @@ def build_layer_coefficients(
         terms=terms,
         attention_capabilities=capabilities,
     )
+
+
+def build_layer_type_coefficients(
+    model: dict[str, Any],
+    parallel: dict[str, Any],
+    execution: dict[str, Any],
+    workload: dict[str, Any],
+    layer_types: dict[str, Any],
+) -> dict[str, LayerCoefficients]:
+    """One coefficient set per declared layer type (``architecture.layer_types``)."""
+    if not isinstance(layer_types, dict) or not layer_types:
+        raise ConfigError("architecture.layer_types must be a non-empty mapping of label -> attention spec")
+    table: dict[str, LayerCoefficients] = {}
+    for label, spec in layer_types.items():
+        if not isinstance(label, str) or not label:
+            raise ConfigError("architecture.layer_types labels must be non-empty strings")
+        if not isinstance(spec, dict):
+            raise ConfigError(f"architecture.layer_types.{label} must be a mapping")
+        try:
+            table[label] = build_layer_coefficients(
+                model, parallel, execution, workload, {"attention": spec}
+            )
+        except ConfigError as error:
+            raise ConfigError(f"architecture.layer_types.{label}: {error}") from error
+    return table
+
+
+def _hyper_connection_forward(model: dict[str, Any], hidden: int) -> float:
+    """Forward FLOPs per token per layer of manifold-constrained hyper-connections
+    (DeepSeek-V4, GLM-5.3) with ``n = hc_mult`` residual streams, charged for
+    both sublayers: the dynamic mapping ``n*H -> n^2 + 2n``, the pre/post maps
+    (``2nH`` each) and the ``n x n`` residual mix (``2n^2 H``). Sinkhorn and
+    normalization are elementwise on tiny tensors and left out."""
+    streams = _nonnegative(model, "hc_mult", 0)
+    if streams <= 1 or model.get("enable_hyper_connections", True) is False:
+        return 0.0
+    per_sublayer = (
+        2 * streams * hidden * (streams ** 2 + 2 * streams)
+        + 4 * streams * hidden
+        + 2 * streams ** 2 * hidden
+    )
+    return float(2 * per_sublayer)
 
 
 def _routing_delta(

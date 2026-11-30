@@ -1,188 +1,192 @@
-# 输入配置协议版本；当前求解器要求使用 v1。
+# Input schema version; the solver requires v1.
 schema_version: chunkpipe-boundary-input/v1
 
-# 模型配置相关字段。
+# Model configuration.
 model:
-  # 外部模型配置加载器；当前实现支持轻量 LoongForge YAML 适配器。
+  # External model config loader; the current implementation supports the lightweight LoongForge YAML adapter.
   loader: loongforge
-  # LoongForge 模型 YAML 路径；相对路径以本输入文件所在目录为基准。
-  config_path: ../../code/chunkpipe_nonuniform/LoongForge/configs/models/glm5.2/glm5_2.yaml
-  # 对外部模型配置进行身份校验，防止误读其他模型。
+  # LoongForge model YAML; relative paths resolve against the directory of this input file.
+  config_path: ../../chunkpipe_nonuniform/LoongForge/configs/models/glm5.2/glm5_2.yaml
+  # Identity check on the external model config, so the wrong model is not read.
   expected:
-    # 期望的模型族，对应外部配置中的 model_type。
+    # Expected model family, matched against model_type in the external config.
     family: glm
-    # 期望的 decoder 层数。
+    # Expected number of decoder layers.
     num_decoder_layers: 78
-    # 期望的隐藏层维度。
+    # Expected hidden size.
     hidden_size: 6144
-  # 训练启动前已知的静态覆盖项，不是 GPU 实测参数。
+  # Static overrides known before training starts; not measured on GPU.
   runtime_overrides:
-    # MoE router 为每个 token 选择的专家数量。
+    # Number of experts the MoE router selects per token.
     moe_router_topk: 8
-    # 词表 padding 配置。
+    # Vocabulary padding.
     padded_vocab:
-      # 将词表扩展到该数值的整数倍。
+      # Pad the vocabulary to a multiple of this value.
       make_vocab_size_divisible_by: 128
-    # 词表输出投影使用的 tensor parallel 度数。
+    # Tensor parallel degree of the vocabulary output projection.
     tensor_parallel_for_vocab: 8
 
-# 模型家族与注意力结构正交声明：GLM-5.2 使用 MLA 投影、DSA 稀疏核心，并带 Indexer。
+# Attention structure is declared independently of the model family:
+# GLM-5.2 uses MLA projection, a DSA sparse core and an Indexer.
 architecture:
   attention:
     projection: mla
     core: sparse_topk
     indexer: dsa_indexer
 
-# 训练任务配置。
+# Training job.
 training:
-  # 训练阶段；当前解析模型只支持预训练。
+  # Training phase; the analytic model only supports pretraining.
   phase: pretrain
-  # 单个训练样本的序列长度，这里是 1M tokens。
+  # Sequence length of one training sample, here 1M tokens.
   sequence_length: 1048576
-  # 每个数据并行副本的 micro batch size。
+  # Micro batch size per data-parallel replica.
   micro_batch_size: 1
-  # 训练计算精度；该字段用于记录训练配置和建模口径。
+  # Compute precision; recorded as part of the training config and modeling basis.
   precision: bf16
-  # 激活重计算策略：保留最后 keep_activations_chunks 个 chunk 的激活，
-  # 前 chunk_count - keep_activations_chunks 个 chunk 在反向时重跑一次前向。
-  # 设为 0 表示全部 chunk 都重算；本例等于 chunk_count（8），即不重算。
+  # Activation recomputation: keep activations for the last keep_activations_chunks
+  # chunks; the first chunk_count - keep_activations_chunks chunks rerun the forward
+  # pass during backward. 0 recomputes every chunk; here it equals chunk_count (8), so nothing is recomputed.
   keep_activations_chunks: 8
 
-# 分布式并行配置。
+# Distributed parallelism.
 parallel:
-  # Tensor Parallel 度数。
+  # Tensor parallel degree.
   tensor_parallel: 8
-  # Pipeline Parallel stage 数；本例为 PP=8。
+  # Number of pipeline parallel stages; PP=8 here.
   pipeline_parallel: 8
-  # Virtual Pipeline Parallel 度数；1 表示不再做虚拟流水切分。
+  # Virtual pipeline parallel degree; 1 means no virtual pipeline split.
   virtual_pipeline_parallel: 1
-  # Expert Parallel 度数。
+  # Expert parallel degree.
   expert_parallel: 8
-  # Expert Tensor Parallel 度数。
+  # Expert tensor parallel degree.
   expert_tensor_parallel: 1
-  # Context Parallel 度数；1 表示未启用 CP。
+  # Context parallel degree; 1 means CP is off.
   context_parallel: 1
-  # Data Parallel 度数；1 表示本配置不复制 data-parallel 副本。
+  # Data parallel degree; 1 means no data-parallel replicas in this config.
   data_parallel: 1
-  # 是否启用 sequence parallel。
+  # Whether sequence parallel is enabled.
   sequence_parallel: true
-  # Pipeline stage 的 decoder 层划分和模块归属。
+  # Decoder layer split across pipeline stages and module placement.
   pipeline_partition:
-    # 使用下面显式给出的 decoder_layer_boundaries，而不是自动均匀划分。
+    # Use the decoder_layer_boundaries below instead of a uniform split.
     mode: explicit
-    # 9 个边界对应 8 个 stage；每个非首尾 stage 起始层满足 GLM-5.2 IndexShare 约束。
+    # 9 boundaries for 8 stages; every stage start satisfies the GLM-5.2 IndexShare constraint.
     decoder_layer_boundaries: [0, 10, 18, 26, 34, 46, 58, 70, 78]
-    # embedding、输出 logits 和 MTP 等附加模块的逻辑归属 stage。
+    # Stages that hold embedding, output logits and MTP.
     module_placement:
-      # embedding 放置在第 0 个 stage。
+      # Embedding on stage 0.
       embedding_stage: 0
-      # output logits 放置在第 7 个 stage。
+      # Output logits on stage 7.
       output_logits_stage: 7
-      # MTP 放置在第 7 个 stage。
+      # MTP on stage 7.
       mtp_stage: 7
 
-# DSA 执行语义；这些字段用于确定静态工作量公式的计算口径。
+# DSA execution semantics; these fields fix the basis of the static workload formulas.
 execution_semantics:
-  # DeepSeek Sparse Attention 配置。
+  # DeepSeek Sparse Attention.
   dsa:
-    # DSA 使用融合实现；这里只记录执行语义，不启动实际训练 kernel。
+    # Fused DSA implementation; only records execution semantics, no kernel is launched.
     backend: fused
-    # Indexer 的计算模式；dense_prefix 表示按 dense prefix 语义建模。
+    # Indexer mode; dense_prefix models the Indexer as a dense scan over the prefix.
     indexer_mode: dense_prefix
-    # 稀疏核心注意力使用 padding 后的 top-k 语义。
+    # The sparse attention core uses padded top-k semantics.
     sparse_attention_mode: padded_topk
-    # 是否允许稀疏注意力提前退出；false 表示按完整配置路径建模。
+    # Whether sparse attention may exit early; false models the full configured path.
     sparse_attention_early_exit: false
-    # top-k 相关计算的对齐粒度。
+    # Alignment granularity of top-k computation.
     topk_alignment: 128
 
-# workload 代价模型和目标配置。
+# Workload cost model and objective.
 workload_model:
-  # 目标数值的单位；flops 表示理论 FLOPs，不使用效率折算。
+  # Objective unit; flops means theoretical FLOPs with no efficiency scaling.
   objective_unit: flops
-  # 优化目标：max_{p,i} F_{p,i} + max_{p,i} B_{p,i}，F/B 为 Chunk i 在 stage p 上的前向/反向代价。
-  # 1F1B 稳态每个时隙执行一个 F 和一个 B（来自不同序号的 Chunk），每个时隙不超过 max F + max B。
+  # Objective: max over devices g of (max_{p in g, i} F_{p,i} + max_{p in g, i} B_{p,i}),
+  # where F/B are the forward/backward costs of chunk i on stage p.
+  # In 1F1B steady state each slot on a device runs one F and one B (from different chunks),
+  # so a slot never exceeds that device's max F + max B.
   objective: forward_backward_minimax
-  # 代价项的来源和纳入范围。
+  # Where cost terms come from and what they include.
   accounting:
-    # 从模型静态结构、层配置和并行配置自动构造 stage 系数。
+    # Build stage coefficients from the static model structure, layer config and parallelism.
     coefficient_source: static_graph
-    # 每个 Chunk 的固定代价配置。
+    # Fixed cost per chunk.
     per_chunk_fixed_cost:
-      # zero 表示当前不额外加入运行时固定开销。
+      # zero adds no extra runtime fixed overhead.
       mode: zero
-    # 是否将 output logits 的理论代价计入对应 stage。
+    # Charge the theoretical cost of output logits to its stage.
     include_output_logits: true
-    # 是否将 MTP 的理论代价计入对应 stage。
+    # Charge the theoretical cost of MTP to its stage.
     include_mtp: true
-  # MoE 路由负载不均衡配置。
+  # MoE routing imbalance.
   moe_routing:
-    # 系统性路由偏斜模型。
+    # Systematic routing skew model.
     systematic_skew:
-      # uniform 表示不额外设置 stage 间系统性偏斜。
+      # uniform sets no systematic skew between stages.
       mode: uniform
-    # 随机路由波动模型。
+    # Random routing fluctuation model.
     sampling_fluctuation:
-      # disabled 表示不加入随机波动项 Delta。
+      # disabled adds no random fluctuation term Delta.
       mode: disabled
-  # 只有 objective_unit 改为 equivalent_flops 时才使用这些先验。
-  # 这些值必须在训练前声明，不能来自本次 GPU 实测。
+  # These priors are only used when objective_unit is equivalent_flops.
+  # They must be declared before training and must not come from GPU measurements of this run.
   analytic_efficiency_priors:
-    # GEMM 相对效率先验。
+    # Relative GEMM efficiency prior.
     gemm: 1.0
-    # Indexer 相对效率先验。
+    # Relative Indexer efficiency prior.
     indexer: 1.0
-    # 稀疏注意力相对效率先验。
+    # Relative sparse attention efficiency prior.
     sparse_attention: 1.0
 
-# Chunk 边界和 Chunk 长度约束。
+# Chunk boundaries and chunk length constraints.
 chunking:
-  # Chunk 数量配置。
+  # Chunk count.
   chunk_count:
-    # 当前 v1 只支持固定 Chunk 数。
+    # v1 only supports a fixed chunk count.
     mode: fixed
-    # 本例将 1M 序列切分为 8 个 Chunk。
+    # Split the 1M sequence into 8 chunks.
     value: 8
-  # 边界合法性约束。
+  # Boundary validity constraints.
   constraints:
-    # 所有边界必须按 128 tokens 对齐。
+    # Every boundary must be aligned to 128 tokens.
     alignment: 128
-    # 最小 Chunk 长度配置。
+    # Minimum chunk length.
     min_chunk_tokens:
-      # 根据 grouped GEMM 的专家数和 tile size 推导，并应用 fallback 下限。
+      # Derived from the grouped GEMM expert count and tile size, then floored at fallback.
       mode: derive_grouped_gemm
-      # grouped GEMM 的 token tile 大小。
+      # Token tile size of the grouped GEMM.
       tile_size: 128
-      # 推导值过小时使用的最小长度下限。
+      # Lower bound used when the derived value is too small.
       fallback: 4096
-    # 最大 Chunk 长度配置。
+    # Maximum chunk length.
     max_chunk_tokens:
-      # disabled 表示最大长度默认为完整序列长度。
+      # disabled defaults the maximum to the full sequence length.
       mode: disabled
 
-# 求解器配置。
+# Solver.
 solver:
-  # auto 选择整数格点求解器 grid_threshold；minimax_dp 为小规模精确核对用的 DP。
+  # auto picks the integer grid solver grid_threshold; minimax_dp is a DP for small exact checks.
   algorithm: auto
-  # 整数格点求解器的数值参数。
+  # Numeric parameters of the integer grid solver.
   integer:
-    # 分支定界停止条件：下界与最好切分之差不超过 max(绝对容差, 相对容差 × 目标值)。
+    # Branch-and-bound stops once lower bound and best split differ by at most
+    # max(absolute tolerance, relative tolerance x objective).
     relative_load_tolerance: 1.0e-13
     absolute_load_tolerance: 1.0
-    # 每个比值 θ 上对上限 τ 的二分次数上限（二分到浮点相邻时提前结束）。
+    # Maximum bisection steps on the bound tau per ratio theta (stops early at adjacent floats).
     max_iterations: 200
-    # θ 上分支定界的节点数上限；达到上限时证书标记为非精确。
+    # Maximum branch-and-bound nodes over theta; reaching it marks the certificate as inexact.
     max_ratio_nodes: 400
-  # 需要 DP 兜底时的资源预算。
+  # Resource budget when the DP fallback is needed.
   fallback:
-    # DP 允许遍历的最大格点转移预算。
+    # Maximum grid transitions the DP may visit.
     max_grid_states: 200000
 
-# 输出文件配置。
+# Output files.
 artifacts:
-  # 非均匀 Chunk 边界和验证证书的输出路径。
+  # Path for the non-uniform chunk boundaries and verification certificate.
   output_path: ../outputs/glm5_2_pp8_n8_boundaries.yaml
-  # 解析后的 stage 系数快照输出路径。
+  # Path for the snapshot of resolved stage coefficients.
   coefficient_snapshot_path: ../outputs/glm5_2_pp8_n8_coefficients.yaml
-  # 是否把求解器证书写入边界输出文件。
+  # Whether to write the solver certificate into the boundary output.
   include_solver_certificate: true

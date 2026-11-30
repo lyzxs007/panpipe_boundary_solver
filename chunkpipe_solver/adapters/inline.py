@@ -5,6 +5,7 @@ from typing import Any
 from ..config import InputConfig
 from ..errors import ConfigError
 from ..utils import deep_merge
+from .layer_types import derive_layer_types, derive_mtp_layer_type
 
 
 class InlineModelAdapter:
@@ -33,6 +34,14 @@ class InlineModelAdapter:
                 )
         model["_source_path"] = f"inline:{config.path}"
         return model
+
+    @staticmethod
+    def layer_types(model: dict[str, Any]) -> list[str] | None:
+        return derive_layer_types(model)
+
+    @staticmethod
+    def mtp_layer_type(model: dict[str, Any]) -> str | None:
+        return derive_mtp_layer_type(model)
 
     @staticmethod
     def indexer_owner(layer_index: int, model: dict[str, Any]) -> bool:

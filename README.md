@@ -26,10 +26,14 @@ solver=grid_threshold objective=<目标值> bottleneck=<瓶颈设备组> forward
 boundaries=<逗号分隔的边界序列>
 ```
 
-详细结果写入 `artifacts.output_path`，解析出的 stage 系数快照写入 `coefficient_snapshot_path`（若配置了）。`examples/` 下有两个样例：
+详细结果写入 `artifacts.output_path`，解析出的 stage 系数快照写入 `coefficient_snapshot_path`（若配置了）。`examples/` 下的样例：
 
 - `deepseek_v3_pp8_n8.yaml` — MLA + Dense Core、无 Indexer、VPP=2、用 layout 字符串描述切分。
 - `glm5_2_pp8_n8.yaml` — MLA + Sparse Top-k Core + Indexer、VPP=1、用显式 decoder 边界描述切分。
+- `deepseek_v4_flash_tp8pp4_n8_1m.yaml` — Sparse CSA / HCA + SWA，按 `csa_compress_ratios` 分三类层。
+- `qwen3_6_35b_a3b_tp2pp4_n8_256k.yaml` — Hybrid Linear + Dense（Gated DeltaNet + Gated Attention，3:1）。
+- `kimi_k3_tp8pp8_n8_512k.yaml` — Hybrid Linear + Dense（KDA + Gated MLA，69 + 24 层，latent MoE）。
+- `glm5_3_flash_tp8pp5_n8_1m.yaml` — Hybrid Linear + Sparse（KDA + KPool-DSA，34 + 11 层，mHC）。
 
 ## 输入样例与关键参数
 
@@ -55,7 +59,7 @@ boundaries=<逗号分隔的边界序列>
 ```yaml
 model:
   loader: loongforge
-  config_path: ../../code/chunkpipe_nonuniform/LoongForge/configs/models/deepseek3/deepseek_v3.yaml
+  config_path: ../../chunkpipe_nonuniform/LoongForge/configs/models/deepseek3/deepseek_v3.yaml
   expected: { family: deepseek, num_decoder_layers: 61, hidden_size: 7168 }
   runtime_overrides:
     moe_router_topk: 8
@@ -72,12 +76,59 @@ model:
 ```yaml
 architecture:
   attention:
-    projection: mla       # mha / gqa / mla
-    core: dense           # dense / sparse_topk
-    indexer: none         # none / dsa_indexer
+    projection: mla       # mha / gqa / mla / shared_kv_mqa / gated_deltanet / kda
+    core: dense           # dense / sparse_topk / csa / hca / swa / linear_recurrent
+    indexer: none         # none / dsa_indexer / csa_indexer
 ```
 
 三个维度独立声明，同一个模型家族可以组合不同注意力结构。DeepSeek-V3 是 `mla + dense + none`，GLM-5.2 是 `mla + sparse_topk + dsa_indexer`。
+
+**混合层类型。** 不同层用不同注意力时，改用 `layer_types`（标签 → 一套注意力声明），不再写 `attention`：
+
+```yaml
+# 例：Qwen3.6-35B-A3B，Gated DeltaNet + Gated Attention（3:1，由 full_attention_interval 推导）
+architecture:
+  layer_types:
+    linear: { projection: gated_deltanet, core: linear_recurrent, indexer: none }
+    full:   { projection: gqa, core: dense, indexer: none, output_gate: true }
+  # 可选：显式逐层标签（长度 = num_layers），优先于适配器推导
+  # layer_pattern: [linear, linear, linear, full, ...]
+  # 可选：MTP 块的层类型，默认取适配器推导，否则跟随最后一层
+  # mtp_layer_type: full
+```
+
+```yaml
+# 例：Kimi K3，KDA + Gated MLA（69 + 24 层，由 kimi_kda_layers 推导）
+architecture:
+  layer_types:
+    linear: { projection: kda, core: linear_recurrent, indexer: none }   # 全秩输出门
+    full:   { projection: mla, core: dense, indexer: none, output_gate: true }
+```
+
+```yaml
+# 例：GLM-5.3-Flash，KDA + KPool-DSA（34 + 11 层，由 glm5_next 规则 i % 4 == 3 推导）
+architecture:
+  layer_types:
+    linear: { projection: kda, core: linear_recurrent, indexer: none, gate_rank: 128 }  # 低秩输出门
+    dsa:    { projection: mla, core: sparse_topk, indexer: dsa_indexer }  # K-pool 读 index_kpool: 4
+  mtp_layer_type: dsa
+```
+
+```yaml
+# 例：DeepSeek-V4-Flash，SWA / CSA / HCA（2 + 21 + 20 层，由 csa_compress_ratios 推导，MTP 块为 swa）
+architecture:
+  layer_types:
+    swa: { projection: shared_kv_mqa, core: swa, indexer: none }
+    csa: { projection: shared_kv_mqa, core: csa, indexer: csa_indexer, compress_ratio: 4 }
+    hca: { projection: shared_kv_mqa, core: hca, indexer: none, compress_ratio: 128 }
+```
+
+完整输入见 `examples/qwen3_6_35b_a3b_tp2pp4_n8_256k.yaml`、`examples/kimi_k3_tp8pp8_n8_512k.yaml`、`examples/glm5_3_flash_tp8pp5_n8_1m.yaml`、`examples/deepseek_v4_flash_tp8pp4_n8_1m.yaml`。
+
+- 逐层标签由适配器从模型配置推导：V4 的 `csa_compress_ratios`（0→`swa`、4→`csa`、其余→`hca`）、K3 的 `kimi_kda_layers`、Qwen 的 `full_attention_interval`、HF 风格的 `layer_types` 列表、`glm5_next` 的 `i % 4 == 3` 为 `dsa`。推导出多种层类型而输入只给了 `attention` 时直接报错。
+- 每个标签可附带选项：`compress_ratio`（CSA/HCA 压缩率，须与 `csa_compress_ratios` 逐层一致）、`compress_overlap`、`output_gate`（输出门多一个 `H→heads·v` 投影）、`gate_rank`（KDA 低秩输出门）、`key_pool`（DSA Indexer K-pool，默认读 `index_kpool`）。其他键报错。
+- 线性递归核的 chunk 大小读 `execution_semantics.linear_attention.chunk_size`（默认 64）。
+- 求解器不变：每层按其类型取系数，再逐层累加到 stage 的 `linear` / `pair`。
 
 ### `parallel` — 并行度与流水切分（关键）
 
@@ -229,9 +280,9 @@ minimize  max_g ( max_{i, p∈g} F_p(b_i, b_{i+1}) + max_{i, p∈g} B_p(b_i, b_{
 ## 目录职责
 
 - `chunkpipe_solver/config.py` — 加载 `chunkpipe-boundary-input/v1`，检查必需顶层字段。
-- `chunkpipe_solver/adapters/` — 框架配置 → 规范字段。现有 LoongForge 与 inline 适配器，可注册新框架。
+- `chunkpipe_solver/adapters/` — 框架配置 → 规范字段。现有 LoongForge 与 inline 适配器，可注册新框架；`layer_types.py` 从模型配置推导逐层注意力类型。
 - `chunkpipe_solver/providers/attention.py` — 按投影/核心/Indexer 三维度组合公式。
-- `chunkpipe_solver/coefficients.py` — attention provider + FFN + MoE + 路由项 → stage 系数。
+- `chunkpipe_solver/coefficients.py` — attention provider + FFN + MoE（含 latent MoE）+ mHC + 路由项 → 每种层类型一套系数。
 - `chunkpipe_solver/builder.py` — PP/VPP 分层、IndexShare 归属、模块放置、chunk 约束 → `WorkloadProblem`。
 - `chunkpipe_solver/layout.py` — 解析 Megatron layout 字符串为虚拟阶段。
 - `chunkpipe_solver/domain.py` — 框架无关的 stage、约束、问题与结果对象。
@@ -276,7 +327,7 @@ minimize  max_g ( max_{i, p∈g} F_p(b_i, b_{i+1}) + max_{i, p∈g} B_p(b_i, b_{
 模型适配器只负责读外部配置、应用静态覆盖，输出 provider 用的规范字段（`hidden_size`、`q_lora_rank` 等），不做求解。
 
 - 新模型仍用现有字段：只需在 `architecture.attention` 声明投影/核心/Indexer，通常无需新代码。
-- 新配置格式/框架：实现适配器的 `load_model`、`validate_partition`、`indexer_owner`，再 `register_model_adapter("my_framework", MyFrameworkAdapter)`。
+- 新配置格式/框架：实现适配器的 `load_model`、`validate_partition`、`indexer_owner`，再 `register_model_adapter("my_framework", MyFrameworkAdapter)`。混合模型可再实现可选的 `layer_types(model)` / `mtp_layer_type(model)`；不实现时在输入里写 `architecture.layer_pattern`。
 - 没有适配器或只想复现实验：用 `predeclared` 直接给每 stage 系数。
 
 ### 2. 解析 attention 结构
@@ -326,3 +377,4 @@ python3 -m compileall -q chunkpipe_solver tests
 - PP/VPP decoder 分层由输入给定或均匀生成，本工具不优化层边界。
 - 固定 chunk 数是 v1 契约；不规则边界集合或跨 chunk 历史约束需新状态空间求解器。
 - 解析 FLOPs 与 `equivalent_flops` 都是训练前模型，最终真实性取决于公式与先验是否匹配目标执行语义。
+- 新增注意力原语的近似：SWA 按每 token 满窗口计；HCA/CSA 压缩条目按 `t/m` 连续可见；线性递归核按 chunked delta-rule 的 `2·nv·(3·dk·dv + C·(3·dk + 2·dv))` 计，不含 C³ 三角求解与每 chunk 的 state 传递（后者是常数，不改变最优边界）。
