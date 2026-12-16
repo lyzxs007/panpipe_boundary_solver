@@ -3,12 +3,12 @@ from __future__ import annotations
 import unittest
 from pathlib import Path
 
-from chunkpipe_solver.adapters.layer_types import derive_layer_types, derive_mtp_layer_type
-from chunkpipe_solver.builder import build_static_problem
-from chunkpipe_solver.config import InputConfig
-from chunkpipe_solver.errors import ConfigError
-from chunkpipe_solver.pipeline import build_problem
-from chunkpipe_solver.providers.attention import resolve_attention_terms
+from panpipe_solver.adapters.layer_types import derive_layer_types, derive_mtp_layer_type
+from panpipe_solver.builder import build_static_problem
+from panpipe_solver.config import InputConfig
+from panpipe_solver.errors import ConfigError
+from panpipe_solver.pipeline import build_problem
+from panpipe_solver.providers.attention import resolve_attention_terms
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -137,7 +137,7 @@ def _inline_config(architecture, **model_overrides) -> InputConfig:
         **model_overrides,
     }
     raw = {
-        "schema_version": "chunkpipe-boundary-input/v1",
+        "schema_version": "panpipe-boundary-input/v1",
         "model": {"loader": "inline", "parameters": parameters},
         "architecture": architecture,
         "training": {"phase": "pretrain", "sequence_length": 4096},

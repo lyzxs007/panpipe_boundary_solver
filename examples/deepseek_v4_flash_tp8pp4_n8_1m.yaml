@@ -1,4 +1,4 @@
-schema_version: chunkpipe-boundary-input/v1
+schema_version: panpipe-boundary-input/v1
 
 # DeepSeek-V4-Flash (43 layers) with the TP8/PP4/EP8 launch settings.
 # Sparse, CSA / HCA + SWA: per-layer types come from csa_compress_ratios
@@ -6,7 +6,7 @@ schema_version: chunkpipe-boundary-input/v1
 # and the MTP block takes the clamped last ratio (0 -> swa).
 model:
   loader: loongforge
-  config_path: ../../chunkpipe_nonuniform/LoongForge/configs/models/deepseek4/deepseek_v4_flash_base.yaml
+  config_path: ../../../configs/models/deepseek4/deepseek_v4_flash_base.yaml
   expected:
     family: deepseek_v4
     num_decoder_layers: 43

@@ -1,4 +1,4 @@
-schema_version: chunkpipe-boundary-output/v2
+schema_version: panpipe-boundary-output/v2
 sequence_length: 524288
 chunk_count: 8
 alignment: 128

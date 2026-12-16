@@ -5,13 +5,13 @@ from pathlib import Path
 
 import copy
 
-from chunkpipe_solver.builder import _add_stage_modules, _moe_pattern, build_static_problem
-from chunkpipe_solver.coefficients import LayerCoefficients
-from chunkpipe_solver.config import InputConfig, load_yaml
-from chunkpipe_solver.domain import StageCost
-from chunkpipe_solver.errors import ConfigError
-from chunkpipe_solver.layout import VirtualStage
-from chunkpipe_solver.pipeline import build_problem
+from panpipe_solver.builder import _add_stage_modules, _moe_pattern, build_static_problem
+from panpipe_solver.coefficients import LayerCoefficients
+from panpipe_solver.config import InputConfig, load_yaml
+from panpipe_solver.domain import StageCost
+from panpipe_solver.errors import ConfigError
+from panpipe_solver.layout import VirtualStage
+from panpipe_solver.pipeline import build_problem
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -164,7 +164,7 @@ class BuilderTest(unittest.TestCase):
                 },
             },
         }
-        from chunkpipe_solver.config import InputConfig
+        from panpipe_solver.config import InputConfig
         problem = build_problem(InputConfig(ROOT / "in_memory.yaml", raw))
         self.assertEqual(len(problem.stages), 2)
         self.assertEqual(problem.metadata["coefficient_source"], "predeclared")

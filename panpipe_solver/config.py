@@ -9,7 +9,7 @@ import yaml
 from .errors import ConfigError
 from .utils import require
 
-SUPPORTED_SCHEMA = "chunkpipe-boundary-input/v1"
+SUPPORTED_SCHEMA = "panpipe-boundary-input/v1"
 
 
 @dataclass(frozen=True)
@@ -48,7 +48,7 @@ def load_config(path: str | Path) -> InputConfig:
         if not isinstance(value, dict):
             raise ConfigError(f"{name} must be a mapping")
 
-    # ChunkPipe activation recomputation keeps this many trailing chunks; range
+    # PanPipe activation recomputation keeps this many trailing chunks; range
     # validation (<= chunk_count) happens in the builder.
     keep = raw["training"].get("keep_activations_chunks")
     if keep is not None and (isinstance(keep, bool) or not isinstance(keep, int) or keep < 0):

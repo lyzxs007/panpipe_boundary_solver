@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import unittest
 
-from chunkpipe_solver.errors import ConfigError
-from chunkpipe_solver.providers.attention import (
+from panpipe_solver.errors import ConfigError
+from panpipe_solver.providers.attention import (
     AttentionTerms,
     register_attention_core,
     resolve_attention_terms,

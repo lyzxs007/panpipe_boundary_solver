@@ -1,11 +1,11 @@
-schema_version: chunkpipe-boundary-input/v1
+schema_version: panpipe-boundary-input/v1
 
 # Qwen3.6-35B-A3B (40 layers). Hybrid, Linear + Dense: Gated DeltaNet layers
 # with one gated-attention (GQA + sigmoid output gate) layer every
 # full_attention_interval = 4 layers, 30 linear + 10 full.
 model:
   loader: loongforge
-  config_path: ../../chunkpipe_nonuniform/LoongForge/configs/models/qwen3.6/qwen3_6_35b_a3b_llm.yaml
+  config_path: ../../../configs/models/qwen3.6/qwen3_6_35b_a3b_llm.yaml
   expected:
     num_decoder_layers: 40
     hidden_size: 2048

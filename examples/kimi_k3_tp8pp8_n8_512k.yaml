@@ -1,4 +1,4 @@
-schema_version: chunkpipe-boundary-input/v1
+schema_version: panpipe-boundary-input/v1
 
 # Kimi K3 backbone (93 layers) with the TP8/PP8/EP32 launch settings.
 # Hybrid, Linear + Dense: kimi_kda_layers lists 69 KDA layers (1-based); the
@@ -6,7 +6,7 @@ schema_version: chunkpipe-boundary-input/v1
 # latent MoE (moe_latent_size); there is no MTP block.
 model:
   loader: loongforge
-  config_path: ../../chunkpipe_nonuniform/LoongForge/configs/models/kimi_k3/kimi_k3_backbone.yaml
+  config_path: ../../../configs/models/kimi_k3/kimi_k3_backbone.yaml
   expected:
     family: kimi_k3
     num_decoder_layers: 93

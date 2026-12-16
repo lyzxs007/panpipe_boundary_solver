@@ -4,11 +4,11 @@ import copy
 import unittest
 from pathlib import Path
 
-from chunkpipe_solver.builder import build_static_problem
-from chunkpipe_solver.config import InputConfig, load_config
-from chunkpipe_solver.domain import ChunkConstraints, SolveResult, StageCost, WorkloadProblem
-from chunkpipe_solver.errors import ConfigError, InfeasibleError
-from chunkpipe_solver.serialization import problem_snapshot, solution_document
+from panpipe_solver.builder import build_static_problem
+from panpipe_solver.config import InputConfig, load_config
+from panpipe_solver.domain import ChunkConstraints, SolveResult, StageCost, WorkloadProblem
+from panpipe_solver.errors import ConfigError, InfeasibleError
+from panpipe_solver.serialization import problem_snapshot, solution_document
 
 
 ROOT = Path(__file__).resolve().parents[1]

@@ -218,7 +218,7 @@ class ChunkConstraints:
 
 @dataclass(frozen=True)
 class RecomputePolicy:
-    """ChunkPipe activation-recomputation policy.
+    """PanPipe activation-recomputation policy.
 
     ``keep_activations_chunks`` chunks at the tail of the sequence keep their
     activations; the earlier ``chunk_count - keep_activations_chunks`` chunks are

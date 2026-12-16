@@ -1,4 +1,4 @@
-schema_version: chunkpipe-coefficients/v1
+schema_version: panpipe-coefficients/v1
 sequence_length: 524288
 chunk_count: 8
 objective_unit: flops
@@ -195,7 +195,7 @@ stages:
       full: 3
     stage_module_linear: 7046430720.0
 metadata:
-  model_source: /Users/zhanglingyun/Desktop/long_context_pipe/code/chunkpipe_nonuniform/LoongForge/configs/models/kimi_k3/kimi_k3_backbone.yaml
+  model_source: /Users/zhanglingyun/Desktop/PanPipe/code/chunkpipe_nonuniform/LoongForge/configs/models/kimi_k3/kimi_k3_backbone.yaml
   objective_unit: flops
   coefficient_source: static_graph
   layer_terms:
