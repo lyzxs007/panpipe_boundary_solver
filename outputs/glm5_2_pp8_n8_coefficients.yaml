@@ -174,7 +174,7 @@ stages:
     stage_mtp_linear: 5558501376.0
     stage_mtp_pair: 8192.0
 metadata:
-  model_source: /Users/zhanglingyun/Desktop/PanPipe/code/chunkpipe_nonuniform/LoongForge/configs/models/glm5.2/glm5_2.yaml
+  model_source: ../../../configs/models/glm5.2/glm5_2.yaml
   objective_unit: flops
   coefficient_source: static_graph
   layer_terms:

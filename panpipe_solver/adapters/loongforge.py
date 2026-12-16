@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -44,7 +45,9 @@ class LoongForgeAdapter:
                 raise ConfigError(
                     f"model expected {key}={expected_value!r}, but source contains {actual!r}"
                 )
-        model["_source_path"] = str(path)
+        # Record the model config path relative to the input YAML so the
+        # emitted metadata stays portable across machines.
+        model["_source_path"] = Path(os.path.relpath(path, config.path.parent)).as_posix()
         return model
 
     @staticmethod

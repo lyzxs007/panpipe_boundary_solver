@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+from pathlib import Path
 from typing import Any
 
 from ..config import InputConfig
@@ -32,7 +34,7 @@ class InlineModelAdapter:
                 raise ConfigError(
                     f"model expected {key}={expected_value!r}, but inline parameters contain {actual!r}"
                 )
-        model["_source_path"] = f"inline:{config.path}"
+        model["_source_path"] = f"inline:{Path(os.path.relpath(config.path, config.path.parent)).as_posix()}"
         return model
 
     @staticmethod

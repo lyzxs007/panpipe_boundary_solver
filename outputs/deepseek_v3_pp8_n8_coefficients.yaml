@@ -334,7 +334,7 @@ stages:
     stage_mtp_linear: 4128374784.0
     stage_mtp_pair: 229376.0
 metadata:
-  model_source: /Users/zhanglingyun/Desktop/PanPipe/code/chunkpipe_nonuniform/LoongForge/configs/models/deepseek3/deepseek_v3.yaml
+  model_source: ../../../configs/models/deepseek3/deepseek_v3.yaml
   objective_unit: flops
   coefficient_source: static_graph
   layer_terms:
