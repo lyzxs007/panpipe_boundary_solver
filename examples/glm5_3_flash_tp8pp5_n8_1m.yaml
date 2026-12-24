@@ -1,4 +1,4 @@
-schema_version: chunkpipe-boundary-input/v1
+schema_version: panpipe-boundary-input/v1
 
 # GLM-5.3-Flash (45 layers) with the TP8/PP5/EP8 launch settings.
 # Hybrid, Linear + Sparse: Glm5NextConfig makes every fourth layer
@@ -6,7 +6,7 @@ schema_version: chunkpipe-boundary-input/v1
 # KPool-DSA. Residual streams use mHC (hc_mult 4).
 model:
   loader: loongforge
-  config_path: ../../chunkpipe_nonuniform/LoongForge/configs/models/glm5_next/glm5.3_flash.yaml
+  config_path: ../../../configs/models/glm5_next/glm5.3_flash.yaml
   expected:
     family: glm5_next
     num_decoder_layers: 45

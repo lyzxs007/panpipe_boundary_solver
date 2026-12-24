@@ -6,10 +6,10 @@ import random
 import unittest
 from dataclasses import replace
 
-from chunkpipe_solver.domain import ChunkConstraints, RecomputePolicy, StageCost, WorkloadProblem
-from chunkpipe_solver.solvers.dp import MinimaxDPSolver
-from chunkpipe_solver.solvers.grid import GridThresholdSolver
-from chunkpipe_solver.verification import verify_result
+from panpipe_solver.domain import ChunkConstraints, RecomputePolicy, StageCost, WorkloadProblem
+from panpipe_solver.solvers.dp import MinimaxDPSolver
+from panpipe_solver.solvers.grid import GridThresholdSolver
+from panpipe_solver.verification import verify_result
 
 from test_forward_backward import _brute_force, _random_stage, _splits
 

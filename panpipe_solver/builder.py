@@ -110,7 +110,7 @@ def build_static_problem(config: InputConfig) -> WorkloadProblem:
 
     # Collect chunking constraints and metadata, writing to metadata only when present.
     constraints = _constraints(chunking, training, model, parallel)
-    # Parse the ChunkPipe activation-recompute policy (None means no recompute).
+    # Parse the PanPipe activation-recompute policy (None means no recompute).
     recompute = _recompute_policy(training, constraints.chunk_count)
     metadata: dict[str, Any] = {
         "model_source": model.get("_source_path"),

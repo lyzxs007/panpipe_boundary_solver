@@ -4,12 +4,12 @@ import itertools
 import math
 import unittest
 
-from chunkpipe_solver.domain import ChunkConstraints, PassLimits, SolveResult, StageCost, WorkloadProblem
-from chunkpipe_solver.errors import ConfigError, SolverError
-from chunkpipe_solver.registry import create_solver
-from chunkpipe_solver.solvers.dp import MinimaxDPSolver
-from chunkpipe_solver.solvers.grid import GridThresholdSolver
-from chunkpipe_solver.verification import verify_result
+from panpipe_solver.domain import ChunkConstraints, PassLimits, SolveResult, StageCost, WorkloadProblem
+from panpipe_solver.errors import ConfigError, SolverError
+from panpipe_solver.registry import create_solver
+from panpipe_solver.solvers.dp import MinimaxDPSolver
+from panpipe_solver.solvers.grid import GridThresholdSolver
+from panpipe_solver.verification import verify_result
 
 
 class SolverTest(unittest.TestCase):

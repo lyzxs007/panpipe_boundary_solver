@@ -1,4 +1,4 @@
-"""ChunkPipe static workload model and boundary solvers."""
+"""PanPipe static workload model and boundary solvers."""
 
 from .config import load_config
 from .pipeline import build_problem, solve_config

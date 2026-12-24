@@ -6,19 +6,19 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from chunkpipe_solver.builder import _recompute_policy, build_static_problem
-from chunkpipe_solver.config import InputConfig, load_config
-from chunkpipe_solver.domain import (
+from panpipe_solver.builder import _recompute_policy, build_static_problem
+from panpipe_solver.config import InputConfig, load_config
+from panpipe_solver.domain import (
     ChunkConstraints,
     RecomputePolicy,
     StageCost,
     WorkloadProblem,
 )
-from chunkpipe_solver.errors import ConfigError, SolverError
-from chunkpipe_solver.serialization import problem_snapshot, solution_document
-from chunkpipe_solver.solvers.dp import MinimaxDPSolver
-from chunkpipe_solver.solvers.grid import GridThresholdSolver
-from chunkpipe_solver.verification import verify_result
+from panpipe_solver.errors import ConfigError, SolverError
+from panpipe_solver.serialization import problem_snapshot, solution_document
+from panpipe_solver.solvers.dp import MinimaxDPSolver
+from panpipe_solver.solvers.grid import GridThresholdSolver
+from panpipe_solver.verification import verify_result
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -171,7 +171,7 @@ class RecomputePolicyParsingTest(unittest.TestCase):
 
 def _minimal_raw(**training: object) -> dict:
     raw = {
-        "schema_version": "chunkpipe-boundary-input/v1",
+        "schema_version": "panpipe-boundary-input/v1",
         "training": {"phase": "pretrain", "sequence_length": 4},
         "parallel": {"pipeline_parallel": 1},
         "workload_model": {

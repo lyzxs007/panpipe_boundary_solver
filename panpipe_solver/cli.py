@@ -9,7 +9,7 @@ from .pipeline import solve_config
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Build a static ChunkPipe workload model and solve non-uniform boundaries."
+        description="Build a static PanPipe workload model and solve non-uniform boundaries."
     )
     parser.add_argument("config", help="input YAML path")
     args = parser.parse_args()

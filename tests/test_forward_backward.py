@@ -6,19 +6,19 @@ import random
 import unittest
 from pathlib import Path
 
-from chunkpipe_solver.builder import build_static_problem
-from chunkpipe_solver.config import InputConfig
-from chunkpipe_solver.domain import (
+from panpipe_solver.builder import build_static_problem
+from panpipe_solver.config import InputConfig
+from panpipe_solver.domain import (
     ChunkConstraints,
     RecomputePolicy,
     StageCost,
     WorkloadProblem,
 )
-from chunkpipe_solver.errors import ConfigError
-from chunkpipe_solver.providers.attention import resolve_attention_terms
-from chunkpipe_solver.solvers.dp import MinimaxDPSolver
-from chunkpipe_solver.solvers.grid import GridThresholdSolver
-from chunkpipe_solver.verification import verify_result
+from panpipe_solver.errors import ConfigError
+from panpipe_solver.providers.attention import resolve_attention_terms
+from panpipe_solver.solvers.dp import MinimaxDPSolver
+from panpipe_solver.solvers.grid import GridThresholdSolver
+from panpipe_solver.verification import verify_result
 
 
 def _splits(problem: WorkloadProblem):

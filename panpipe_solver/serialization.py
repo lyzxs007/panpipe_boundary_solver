@@ -11,7 +11,7 @@ from .domain import SolveResult, WorkloadProblem
 def problem_snapshot(problem: WorkloadProblem) -> dict[str, Any]:
     c = problem.constraints
     snapshot = {
-        "schema_version": "chunkpipe-coefficients/v1",
+        "schema_version": "panpipe-coefficients/v1",
         "sequence_length": c.sequence_length,
         "chunk_count": c.chunk_count,
         "objective_unit": problem.metadata.get("objective_unit", "flops"),
@@ -54,7 +54,7 @@ def solution_document(
     pipeline = problem.metadata.get("pipeline")
     chunks = _augment_chunks(verification["chunks"], problem, pipeline)
     document = {
-        "schema_version": "chunkpipe-boundary-output/v2",
+        "schema_version": "panpipe-boundary-output/v2",
         "sequence_length": c.sequence_length,
         "chunk_count": c.chunk_count,
         "alignment": c.alignment,

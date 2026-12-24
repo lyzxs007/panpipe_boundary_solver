@@ -1,12 +1,12 @@
 # Input schema version; the solver requires v1.
-schema_version: chunkpipe-boundary-input/v1
+schema_version: panpipe-boundary-input/v1
 
 # Model configuration.
 model:
   # External model config loader; the current implementation supports the lightweight LoongForge YAML adapter.
   loader: loongforge
   # LoongForge model YAML; relative paths resolve against the directory of this input file.
-  config_path: ../../chunkpipe_nonuniform/LoongForge/configs/models/glm5.2/glm5_2.yaml
+  config_path: ../../../configs/models/glm5.2/glm5_2.yaml
   # Identity check on the external model config, so the wrong model is not read.
   expected:
     # Expected model family, matched against model_type in the external config.

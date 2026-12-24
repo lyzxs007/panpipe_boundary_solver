@@ -1,4 +1,4 @@
-schema_version: chunkpipe-coefficients/v1
+schema_version: panpipe-coefficients/v1
 sequence_length: 1048576
 chunk_count: 8
 objective_unit: flops
@@ -107,7 +107,7 @@ stages:
     stage_mtp_linear: 2029649920.0
     stage_mtp_pair: 0.0
 metadata:
-  model_source: /Users/zhanglingyun/Desktop/long_context_pipe/code/chunkpipe_nonuniform/LoongForge/configs/models/deepseek4/deepseek_v4_flash_base.yaml
+  model_source: ../../../configs/models/deepseek4/deepseek_v4_flash_base.yaml
   objective_unit: flops
   coefficient_source: static_graph
   layer_terms:

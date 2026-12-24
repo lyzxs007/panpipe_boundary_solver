@@ -4,15 +4,15 @@ import copy
 import unittest
 from pathlib import Path
 
-from chunkpipe_solver.builder import build_static_problem
-from chunkpipe_solver.config import InputConfig, load_config
-from chunkpipe_solver.errors import ConfigError
-from chunkpipe_solver.layout import (
+from panpipe_solver.builder import build_static_problem
+from panpipe_solver.config import InputConfig, load_config
+from panpipe_solver.errors import ConfigError
+from panpipe_solver.layout import (
     build_virtual_stages_from_layout,
     expand_layout,
     parse_layout_segments,
 )
-from chunkpipe_solver.pipeline import build_problem
+from panpipe_solver.pipeline import build_problem
 
 
 ROOT = Path(__file__).resolve().parents[1]

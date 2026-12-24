@@ -1,65 +1,67 @@
-# ChunkPipe Boundary Solver
+# PanPipe Boundary Solver
 
-给定训练前的静态配置（模型结构 + 并行度 + chunk 数），求出 ChunkPipe 非均匀序列切分——即「序列切成哪几段、每段多长」，使各设备的 1F1B 稳态时间片尽量均衡。实现与训练执行解耦：不启动训练、不探测 GPU、不依赖运行时吞吐。
+[中文文档](README.zh-CN.md)
 
-## 快速上手
+PanPipe Boundary Solver computes non-uniform sequence chunk boundaries — that is, how the sequence is split into chunks and how long each chunk is — from the static configuration available before training (model architecture, parallelism, and chunk count), balancing the steady-state 1F1B time slots of all devices. The solver is decoupled from training execution: it does not start training, probe GPUs, or rely on runtime throughput. It runs offline, based solely on the static configuration and the cost model.
 
-建议在本目录建隔离环境：
+## Quick Start
+
+It is recommended to create an isolated environment in this directory:
 
 ```bash
 python3 -m venv .venv
 . .venv/bin/activate
 python -m pip install .
-chunkpipe-boundary examples/deepseek_v3_pp8_n8.yaml
+panpipe-boundary examples/deepseek_v3_pp8_n8.yaml
 ```
 
-也可直接从源码跑：
+You can also run it directly from source:
 
 ```bash
-PYTHONPATH=. python3 -m chunkpipe_solver examples/deepseek_v3_pp8_n8.yaml
+PYTHONPATH=. python3 -m panpipe_solver examples/deepseek_v3_pp8_n8.yaml
 ```
 
-跑完 CLI 打印一行概要：
+The CLI prints a solver summary and the chunk boundaries:
 
 ```text
-solver=grid_threshold objective=<目标值> bottleneck=<瓶颈设备组> forward_max=<F峰> backward_max=<B峰>
-boundaries=<逗号分隔的边界序列>
+solver=grid_threshold objective=<objective value> bottleneck=<bottleneck device group> forward_max=<peak F> backward_max=<peak B>
+boundaries=<comma-separated boundary sequence>
 ```
 
-详细结果写入 `artifacts.output_path`，解析出的 stage 系数快照写入 `coefficient_snapshot_path`（若配置了）。`examples/` 下的样例：
+Detailed results are written to `artifacts.output_path`; when `coefficient_snapshot_path` is configured, a snapshot of the parsed stage coefficients is also written. The following configurations are provided in `examples/`:
 
-- `deepseek_v3_pp8_n8.yaml` — MLA + Dense Core、无 Indexer、VPP=2、用 layout 字符串描述切分。
-- `glm5_2_pp8_n8.yaml` — MLA + Sparse Top-k Core + Indexer、VPP=1、用显式 decoder 边界描述切分。
-- `deepseek_v4_flash_tp8pp4_n8_1m.yaml` — Sparse CSA / HCA + SWA，按 `csa_compress_ratios` 分三类层。
-- `qwen3_6_35b_a3b_tp2pp4_n8_256k.yaml` — Hybrid Linear + Dense（Gated DeltaNet + Gated Attention，3:1）。
-- `kimi_k3_tp8pp8_n8_512k.yaml` — Hybrid Linear + Dense（KDA + Gated MLA，69 + 24 层，latent MoE）。
-- `glm5_3_flash_tp8pp5_n8_1m.yaml` — Hybrid Linear + Sparse（KDA + KPool-DSA，34 + 11 层，mHC）。
+- `deepseek_v3_pp8_n8.yaml` — MLA + Dense Core, no Indexer, VPP=2, with the partitioning described by a layout string.
+- `glm5_2_pp8_n8.yaml` — MLA + Sparse Top-k Core + Indexer, VPP=1, with the partitioning described by explicit decoder boundaries.
+- `deepseek_v4_flash_tp8pp4_n8_1m.yaml` — Sparse CSA / HCA + SWA, with the layer types derived from `csa_compress_ratios`.
+- `qwen3_6_35b_a3b_tp2pp4_n8_256k.yaml` — Hybrid Linear + Dense (Gated DeltaNet + Gated Attention, 3:1).
+- `kimi_k3_tp8pp8_n8_512k.yaml` — Hybrid Linear + Dense (KDA + Gated MLA, 69 + 24 layers, latent MoE).
+- `glm5_3_flash_tp8pp5_n8_1m.yaml` — Hybrid Linear + Sparse (KDA + KPool-DSA, 34 + 11 layers, mHC).
 
-## 输入样例与关键参数
+## Input Example and Key Parameters
 
-输入是 `chunkpipe-boundary-input/v1` 契约的一份 YAML。下面以 `examples/deepseek_v3_pp8_n8.yaml` 为主线逐块说明，其余块用「关键参数」标注最常改动的点。
+The input is a YAML file following the `panpipe-boundary-input/v1` contract. The sections below use `examples/deepseek_v3_pp8_n8.yaml` as the running example.
 
-| 顶层字段 | 作用 |
+| Top-level field | Purpose |
 |---|---|
-| `schema_version` | 固定 `chunkpipe-boundary-input/v1` |
-| `model` | 模型身份与静态覆盖值（用 `static_graph` 时需要加载器） |
-| `architecture` | 注意力能力组合：`projection` / `core` / `indexer` |
-| `training` | phase、序列长度、精度、激活重计算 |
-| `parallel` | TP/PP/EP/…、VPP 及 decoder 边界或 layout |
-| `execution_semantics` | DSA 后端与 top-k padding 语义 |
-| `workload_model` | 目标单位、系数来源、模块计入范围、路由先验 |
-| `chunking` | chunk 数、边界对齐、长度上下限 |
-| `solver` | 算法与数值容差 |
-| `artifacts` | 输出路径 |
+| `schema_version` | Fixed to `panpipe-boundary-input/v1` |
+| `model` | Model identity and static overrides (a loader is required when using `static_graph`) |
+| `architecture` | Attention capability combination: `projection` / `core` / `indexer` |
+| `training` | Phase, sequence length, precision, activation recomputation |
+| `parallel` | TP/PP/EP/…, VPP, and decoder boundaries or layout |
+| `execution_semantics` | DSA backend and top-k padding semantics |
+| `workload_model` | Objective unit, coefficient source, included modules, routing priors |
+| `chunking` | Chunk count, boundary alignment, length bounds |
+| `solver` | Algorithm and numerical tolerances |
+| `artifacts` | Output paths |
 
-所有相对路径以输入 YAML 所在目录为基准。
+All relative paths are resolved relative to the directory containing the input YAML.
 
-### `model` — 模型身份与静态覆盖
+### `model` — Model Identity and Static Overrides
 
 ```yaml
 model:
   loader: loongforge
-  config_path: ../../chunkpipe_nonuniform/LoongForge/configs/models/deepseek3/deepseek_v3.yaml
+  config_path: ../../../configs/models/deepseek3/deepseek_v3.yaml
   expected: { family: deepseek, num_decoder_layers: 61, hidden_size: 7168 }
   runtime_overrides:
     moe_router_topk: 8
@@ -67,11 +69,11 @@ model:
     tensor_parallel_for_vocab: 8
 ```
 
-- `loader`：模型配置适配器。目前只有 `loongforge`；`expected` 用于身份校验，防止读错模型。
-- `runtime_overrides`：训练前已知、但可能不在模型 YAML 里的静态覆盖项（如 `moe_router_topk`）。
-- **关键参数 `coefficient_source`**（在 `workload_model.accounting` 下）：`static_graph` 从模型结构自动算系数（需要上面的 loader/路径）；`predeclared` 则直接读每个 stage 的系数，**不需要模型文件**，适合复现实验或接入其它解析模型。
+- `loader`: the model configuration adapter. Only `loongforge` is currently available; `expected` validates identity information such as model family, layer count, and hidden size, preventing the wrong model from being read.
+- `runtime_overrides`: static overrides that are known before training but may not be present in the model YAML (for example, `moe_router_topk`).
+- The coefficient source is configured under `workload_model.accounting`: `static_graph` derives coefficients from the model structure (requiring the loader/paths above); `predeclared` reads per-stage coefficients directly, **without needing the model files**, which suits experiment reproduction or integrating other model parsers.
 
-### `architecture` — 注意力结构（与模型家族解耦）
+### `architecture` — Attention Structure (Decoupled from Model Family)
 
 ```yaml
 architecture:
@@ -81,41 +83,41 @@ architecture:
     indexer: none         # none / dsa_indexer / csa_indexer
 ```
 
-三个维度独立声明，同一个模型家族可以组合不同注意力结构。DeepSeek-V3 是 `mla + dense + none`，GLM-5.2 是 `mla + sparse_topk + dsa_indexer`。
+The three dimensions are declared independently, and the same model family can combine different attention structures. DeepSeek-V3 uses `mla + dense + none`; GLM-5.2 uses `mla + sparse_topk + dsa_indexer`.
 
-**混合层类型。** 不同层用不同注意力时，改用 `layer_types`（标签 → 一套注意力声明），不再写 `attention`：
+**Mixed layer types.** When different layers use different attention, use `layer_types` (label → one attention declaration) instead of `attention`:
 
 ```yaml
-# 例：Qwen3.6-35B-A3B，Gated DeltaNet + Gated Attention（3:1，由 full_attention_interval 推导）
+# Example: Qwen3.6-35B-A3B, Gated DeltaNet + Gated Attention (3:1, derived from full_attention_interval)
 architecture:
   layer_types:
     linear: { projection: gated_deltanet, core: linear_recurrent, indexer: none }
     full:   { projection: gqa, core: dense, indexer: none, output_gate: true }
-  # 可选：显式逐层标签（长度 = num_layers），优先于适配器推导
+  # Optional: explicit per-layer labels (length = num_layers), takes precedence over adapter inference
   # layer_pattern: [linear, linear, linear, full, ...]
-  # 可选：MTP 块的层类型，默认取适配器推导，否则跟随最后一层
+  # Optional: MTP block layer type; defaults to adapter inference, otherwise follows the last layer
   # mtp_layer_type: full
 ```
 
 ```yaml
-# 例：Kimi K3，KDA + Gated MLA（69 + 24 层，由 kimi_kda_layers 推导）
+# Example: Kimi K3, KDA + Gated MLA (69 + 24 layers, derived from kimi_kda_layers)
 architecture:
   layer_types:
-    linear: { projection: kda, core: linear_recurrent, indexer: none }   # 全秩输出门
+    linear: { projection: kda, core: linear_recurrent, indexer: none }   # full-rank output gate
     full:   { projection: mla, core: dense, indexer: none, output_gate: true }
 ```
 
 ```yaml
-# 例：GLM-5.3-Flash，KDA + KPool-DSA（34 + 11 层，由 glm5_next 规则 i % 4 == 3 推导）
+# Example: GLM-5.3-Flash, KDA + KPool-DSA (34 + 11 layers, derived from glm5_next rule i % 4 == 3)
 architecture:
   layer_types:
-    linear: { projection: kda, core: linear_recurrent, indexer: none, gate_rank: 128 }  # 低秩输出门
-    dsa:    { projection: mla, core: sparse_topk, indexer: dsa_indexer }  # K-pool 读 index_kpool: 4
+    linear: { projection: kda, core: linear_recurrent, indexer: none, gate_rank: 128 }  # low-rank output gate
+    dsa:    { projection: mla, core: sparse_topk, indexer: dsa_indexer }  # K-pool reads index_kpool: 4
   mtp_layer_type: dsa
 ```
 
 ```yaml
-# 例：DeepSeek-V4-Flash，SWA / CSA / HCA（2 + 21 + 20 层，由 csa_compress_ratios 推导，MTP 块为 swa）
+# Example: DeepSeek-V4-Flash, SWA / CSA / HCA (2 + 21 + 20 layers, derived from csa_compress_ratios; MTP block is swa)
 architecture:
   layer_types:
     swa: { projection: shared_kv_mqa, core: swa, indexer: none }
@@ -123,14 +125,14 @@ architecture:
     hca: { projection: shared_kv_mqa, core: hca, indexer: none, compress_ratio: 128 }
 ```
 
-完整输入见 `examples/qwen3_6_35b_a3b_tp2pp4_n8_256k.yaml`、`examples/kimi_k3_tp8pp8_n8_512k.yaml`、`examples/glm5_3_flash_tp8pp5_n8_1m.yaml`、`examples/deepseek_v4_flash_tp8pp4_n8_1m.yaml`。
+Complete inputs can be found in `examples/qwen3_6_35b_a3b_tp2pp4_n8_256k.yaml`, `examples/kimi_k3_tp8pp8_n8_512k.yaml`, `examples/glm5_3_flash_tp8pp5_n8_1m.yaml`, and `examples/deepseek_v4_flash_tp8pp4_n8_1m.yaml`.
 
-- 逐层标签由适配器从模型配置推导：V4 的 `csa_compress_ratios`（0→`swa`、4→`csa`、其余→`hca`）、K3 的 `kimi_kda_layers`、Qwen 的 `full_attention_interval`、HF 风格的 `layer_types` 列表、`glm5_next` 的 `i % 4 == 3` 为 `dsa`。推导出多种层类型而输入只给了 `attention` 时直接报错。
-- 每个标签可附带选项：`compress_ratio`（CSA/HCA 压缩率，须与 `csa_compress_ratios` 逐层一致）、`compress_overlap`、`output_gate`（输出门多一个 `H→heads·v` 投影）、`gate_rank`（KDA 低秩输出门）、`key_pool`（DSA Indexer K-pool，默认读 `index_kpool`）。其他键报错。
-- 线性递归核的 chunk 大小读 `execution_semantics.linear_attention.chunk_size`（默认 64）。
-- 求解器不变：每层按其类型取系数，再逐层累加到 stage 的 `linear` / `pair`。
+- Per-layer labels are derived by the adapter from the model configuration: V4's `csa_compress_ratios` (0→`swa`, 4→`csa`, others→`hca`), K3's `kimi_kda_layers`, Qwen's `full_attention_interval`, HF-style `layer_types` lists, and `glm5_next`'s `i % 4 == 3` → `dsa`. If multiple layer types are derived but the input only provides `attention`, an error is raised.
+- Each label can carry options: `compress_ratio` (CSA/HCA compression ratio, must match `csa_compress_ratios` layer by layer), `compress_overlap`, `output_gate` (an extra `H→heads·v` projection), `gate_rank` (KDA low-rank output gate), `key_pool` (DSA Indexer K-pool, defaults to reading `index_kpool`). Other keys raise an error.
+- The chunk size of linear recurrent cores is read from `execution_semantics.linear_attention.chunk_size` (default 64).
+- The solver is unchanged: each layer takes coefficients by its type, then accumulates them into the stage's `linear` / `pair`.
 
-### `parallel` — 并行度与流水切分（关键）
+### `parallel` — Parallelism and Pipeline Partitioning
 
 ```yaml
 parallel:
@@ -143,11 +145,11 @@ parallel:
     layout: "Etttt|ttt|(tttt|)*5tttt|(tttt|)*7ttmL"
 ```
 
-`pipeline_partition` 描述 `PP × VPP` 个虚拟阶段，有三种 `mode`：`layout`、`explicit`（缺省）、`uniform`。只要写了 `layout` 字符串，不管 `mode` 写的是什么都按 layout 走。
+`pipeline_partition` describes `PP × VPP` virtual stages and has three `mode`s: `layout`, `explicit` (default), and `uniform`. As long as a `layout` string is present, parsing follows layout regardless of `mode`.
 
-所有写法共用一套虚拟阶段编号：扁平序号 `i` 对应 `pp_rank = i % PP`、`vpp_rank = i // PP`（vpp-rank 在外层、pp-rank 在内层）。VPP=1 时 `i` 就是 stage 序号。
+All formats share one virtual-stage numbering scheme: flat index `i` maps to `pp_rank = i % PP`, `vpp_rank = i // PP` (vpp-rank is the outer loop, pp-rank the inner loop). When VPP=1, `i` is the stage index.
 
-**写法 1：`mode: layout`（可表达不均匀切分和模块放置）**
+**Format 1: `mode: layout` (expresses uneven partitioning and module placement)**
 
 ```yaml
 pipeline_partition:
@@ -155,15 +157,15 @@ pipeline_partition:
   layout: "Etttt|ttt|(tttt|)*5tttt|(tttt|)*7ttmL"
 ```
 
-- Megatron `--pipeline-model-parallel-layout` 语法。`|` 分隔虚拟阶段，`E`=embedding、`t`=一层 decoder、`m`=MTP、`L`=输出 logits；`(group)*N` 把 group 重复 N 次。
-- 阶段个数必须等于 `PP*VPP`，`t` 的总数必须等于 `num_decoder_layers`。
-- embedding / logits / MTP 放在哪由字符串里的 `E`/`L`/`m` 决定，这时 `module_placement` 不生效。
-- 也可以不写在 `pipeline_partition` 里，直接写 `parallel.pipeline_model_parallel_layout`，效果一样。
+- Megatron `--pipeline-model-parallel-layout` syntax. `|` separates virtual stages, `E`=embedding, `t`=one decoder layer, `m`=MTP, `L`=output logits; `(group)*N` repeats the group N times.
+- The number of stages must equal `PP*VPP`, and the total number of `t` must equal `num_decoder_layers`.
+- Where embedding / logits / MTP are placed is decided by the `E`/`L`/`m` in the string; `module_placement` does not apply in this case.
+- It can also be written directly as `parallel.pipeline_model_parallel_layout` instead of under `pipeline_partition`, with the same effect.
 
-**写法 2：`mode: explicit`（显式给 decoder 层边界）**
+**Format 2: `mode: explicit` (explicit decoder layer boundaries)**
 
 ```yaml
-# 例：GLM-5.2，PP=8，VPP=1，78 层
+# Example: GLM-5.2, PP=8, VPP=1, 78 layers
 pipeline_partition:
   mode: explicit
   decoder_layer_boundaries: [0, 10, 18, 26, 34, 46, 58, 70, 78]
@@ -173,12 +175,12 @@ pipeline_partition:
     mtp_stage: 7
 ```
 
-- `decoder_layer_boundaries` 长度必须是 `PP*VPP+1`，从 0 开始、到 `num_decoder_layers` 结束、严格递增。第 `i` 段 `[b_i, b_{i+1})` 就是第 `i` 个虚拟阶段的 decoder 层。
-- VPP>1 时同样按扁平序号写。比如 PP=4、VPP=2、16 层，`[0, 2, 4, 6, 8, 10, 12, 14, 16]` 表示 pp_rank 0 拿 `[0,2)` 和 `[8,10)`，pp_rank 3 拿 `[6,8)` 和 `[14,16)`。只给 `PP+1` 个边界会直接报错。
-- `module_placement` 填的是扁平虚拟阶段序号，取值范围 `[0, PP*VPP)`。不写时 `embedding_stage` 默认 0，`output_logits_stage` 和 `mtp_stage` 默认最后一个虚拟阶段 `PP*VPP-1`。整个块都可以省略。
-- MTP 的全部层（`mtp_num_layers`，从模型配置读）整块放在 `mtp_stage` 上，不能拆到多个阶段。
+- `decoder_layer_boundaries` must have length `PP*VPP+1`, start at 0, end at `num_decoder_layers`, and be strictly increasing. The `i`-th segment `[b_i, b_{i+1})` is the decoder layer range of the `i`-th virtual stage.
+- With VPP>1, boundaries are also written in flat-index order. For example, with PP=4, VPP=2, and 16 layers, `[0, 2, 4, 6, 8, 10, 12, 14, 16]` means pp_rank 0 takes `[0,2)` and `[8,10)`, and pp_rank 3 takes `[6,8)` and `[14,16)`. Supplying only `PP+1` boundaries raises an error.
+- `module_placement` takes flat virtual-stage indices in `[0, PP*VPP)`. When omitted, `embedding_stage` defaults to 0, and `output_logits_stage` and `mtp_stage` default to the last virtual stage `PP*VPP-1`. The whole block is optional.
+- All MTP layers (`mtp_num_layers`, read from the model configuration) are placed as a block on `mtp_stage` and cannot be split across stages.
 
-**写法 3：`mode: uniform`（均匀切分）**
+**Format 3: `mode: uniform` (uniform partitioning)**
 
 ```yaml
 pipeline_partition:
@@ -186,18 +188,18 @@ pipeline_partition:
   module_placement: { embedding_stage: 0, output_logits_stage: 7, mtp_stage: 7 }
 ```
 
-- 按 `num_decoder_layers / (PP*VPP)` 均匀切，层数必须能整除，否则报错。DeepSeek-V3 的 61 层不能整除，只能用 layout 或 explicit。
-- `module_placement` 规则同 explicit。
+- Partitions evenly by `num_decoder_layers / (PP*VPP)`; the layer count must be divisible, otherwise an error is raised. DeepSeek-V3's 61 layers are not divisible, so only `layout` or `explicit` can be used.
+- `module_placement` rules are the same as in `explicit`.
 
-**三种写法都会做的检查**
+**Checks performed by all three formats**
 
-- 边界从 0 到 `num_decoder_layers`、严格递增（每个阶段至少一层）。
-- 带 Indexer 的模型（`dsa_indexer_topk_freq > 1`，如 GLM-5.2）要满足 IndexShare 约束：每个阶段的起始层必须是拥有 Indexer 的层，否则报 `violates IndexShare`。上面 GLM-5.2 例子里的 10、18、26… 都是按这个约束挑的。
-- 用 `coefficient_source: predeclared` 时不走上面的逻辑，`pipeline_partition` 可以省略；如果写了，必须是 `mode: explicit` 且边界长度为 `PP+1`，只作元数据。
+- Boundaries run from 0 to `num_decoder_layers` and are strictly increasing (each stage has at least one layer).
+- Models with an Indexer (`dsa_indexer_topk_freq > 1`, such as GLM-5.2) must satisfy the IndexShare constraint: the starting layer of each stage must own an Indexer, otherwise `violates IndexShare` is reported. In the GLM-5.2 example above, 10, 18, 26… are chosen according to this constraint.
+- With `coefficient_source: predeclared`, the above logic does not run and `pipeline_partition` may be omitted; if written, it must be `mode: explicit` with boundary length `PP+1`, serving as metadata only.
 
-目标按物理设备分组：同一 `pp_rank` 的虚拟阶段共用一台设备、共用时间片，`max F` 与 `max B` 在设备内取、再对设备取最大。
+The objective groups by physical device: virtual stages sharing a `pp_rank` share one device and one time slot. `max F` and `max B` are taken within each device, then the maximum across devices.
 
-### `training` — 序列长度与激活重计算（关键）
+### `training` — Sequence Length and Activation Recomputation
 
 ```yaml
 training:
@@ -206,9 +208,17 @@ training:
   keep_activations_chunks: 0
 ```
 
-**`keep_activations_chunks: R`** 声明 ChunkPipe 激活重计算策略：最后 `R` 个 chunk 保留激活，前 `chunk_count - R` 个 chunk 反向时重跑一次前向。缺省或 `R == chunk_count` 表示不重算；`R = 0` 表示全部重算（本例）。重算 chunk 的反向代价为 `B + F`（重跑的前向计入反向时间片）。
+**`keep_activations_chunks: R`** declares the PanPipe activation recomputation strategy: the last `R` chunks keep their activations, and the first `chunk_count - R` chunks re-run one forward pass during backward.
 
-### `workload_model` — 目标与代价来源（关键）
+| Value | Policy |
+|---|---|
+| Omitted or equal to `chunk_count` | All chunks keep their activations |
+| `0` | All chunks are recomputed during the backward pass |
+| `0 < R < chunk_count` | The last `R` chunks keep their activations; the rest are recomputed |
+
+The backward cost of a recomputed chunk is `B + F` (the re-run forward counts into the backward slot).
+
+### `workload_model` — Objective and Cost Sources
 
 ```yaml
 workload_model:
@@ -225,13 +235,13 @@ workload_model:
   analytic_efficiency_priors: { gemm: 1.0, indexer: 1.0, sparse_attention: 1.0 }
 ```
 
-- `objective_unit`：`flops`（理论 FLOPs，效率比全为 1）或 `equivalent_flops`（读 `analytic_efficiency_priors` 折算）。
-- `objective`：固定为 `forward_backward_minimax`，即逐设备 `max F + max B` 取最大。
-- **`moe_routing`** 两个子项建模 MoE 路由不均衡（对应设计文档 §7.2 的两项）：
-  - `systematic_skew`（系统性偏斜）：路由概率本身不均匀导致的确定性偏斜，正比于 `s_i`、守恒、不影响切分形状。目前只支持 `uniform`（= 完全均衡，不放大）。
-  - `sampling_fluctuation`（采样波动）：概率均衡但样本量有限时，峰值 EP rank 随机多出的 `c_G√(k·s_i)` 个 token，是唯一进入 `Δ_p` 的 `√s` 项。`disabled` 不开；`gaussian_expected_max` / `analytical_multinomial_bound` 用解析先验生成 `Δ_p`（后者需配 `confidence`）。只有 `expert_parallel > 1` 时这项才可能非零。
+- `objective_unit`: `flops` (theoretical FLOPs, all efficiency ratios 1) or `equivalent_flops` (converted using `analytic_efficiency_priors`).
+- `objective`: fixed to `forward_backward_minimax`, i.e. the maximum over devices of `max F + max B`.
+- **`moe_routing`** models MoE routing imbalance with two sub-options:
+  - `systematic_skew`: deterministic skew caused by non-uniform routing probabilities; proportional to `s_i`, conserved, and does not affect the chunking shape. Currently only `uniform` is supported (= fully balanced, no amplification).
+  - `sampling_fluctuation`: with balanced probabilities but finite samples, the peak EP rank randomly receives `c_G√(k·s_i)` extra tokens; this is the only `√s` term entering `Δ_p`. `disabled` turns it off; `gaussian_expected_max` / `analytical_multinomial_bound` generate `Δ_p` from analytic priors (the latter requires `confidence`). This term can only be non-zero when `expert_parallel > 1`.
 
-### `chunking` — chunk 数与长度约束（关键）
+### `chunking` — Chunk Count and Length Constraints
 
 ```yaml
 chunking:
@@ -242,100 +252,118 @@ chunking:
     max_chunk_tokens: { mode: disabled }
 ```
 
-- `chunk_count`：v1 只支持 `fixed`。
-- `alignment`：所有边界按 128 tokens 对齐。
-- **`min_chunk_tokens`**：`derive_grouped_gemm` 按 `ceil(num_experts × tile_size / moe_router_topk)` 推导（GroupedGEMM 的 M 维不能小于 tile，否则算力利用率下降），再与 `fallback` 取大；也可用 `mode: explicit` 直接给值。
-- `max_chunk_tokens`：`disabled` 表示默认为完整序列长度。
+- `chunk_count`: v1 only supports `fixed`.
+- `alignment`: all boundaries are aligned to 128 tokens.
+- **`min_chunk_tokens`**: `derive_grouped_gemm` derives `ceil(num_experts × tile_size / moe_router_topk)` (the M dimension of GroupedGEMM must not fall below the tile, otherwise compute utilization drops), then takes the larger of it and `fallback`; `mode: explicit` can also be used to give a value directly.
+- **`max_chunk_tokens`: the maximum length of each chunk** (in tokens — not the chunk count, and not the total length of all chunks). `mode: disabled` defaults to the full `training.sequence_length`, so by default there is no extra length limit. To enable a limit, switch to `mode: explicit` and fill in `value`:
+
+  ```yaml
+  training:
+    sequence_length: 1048576
+  chunking:
+    chunk_count: { mode: fixed, value: 8 }
+    constraints:
+      alignment: 128
+      max_chunk_tokens: { mode: explicit, value: 200000 }
+  ```
+
+  The solver still has to split the 1,048,576 tokens into 8 chunks, but each chunk may not exceed 200,000 tokens; it does **not** require every chunk to equal 200,000, and it does not guarantee that the found chunks will hit the limit. If no feasible partition satisfies the limit, an error is raised rather than silently ignoring it. Because boundaries are aligned to `alignment`, the effective maximum length is `value` rounded down to a multiple of the alignment (199,936 in this example). Before setting the limit, confirm that the total sequence length can be covered by the given number of chunks: each chunk must be at least the minimum length and at most the maximum length, considering alignment. For example, with 8 chunks and a 200,000 limit, `8 × 199,936` is enough to cover 1,048,576.
+
+  Keep `mode: disabled` if no maximum limit is wanted; to limit, the minimal configuration is `max_chunk_tokens: { mode: explicit, value: <per-chunk limit> }`. `min_chunk_tokens` and the maximum jointly constrain each chunk's length.
 
 ### `solver` / `artifacts`
 
 ```yaml
-solver: { algorithm: auto, integer: { relative_load_tolerance: 1e-13, absolute_load_tolerance: 1.0, max_iterations: 200, max_ratio_nodes: 400 }, fallback: { max_grid_states: 200000 } }
-artifacts: { output_path: ../outputs/deepseek_v3_pp8_n8_boundaries.yaml, coefficient_snapshot_path: ../outputs/deepseek_v3_pp8_n8_coefficients.yaml, include_solver_certificate: true }
+solver:
+  algorithm: auto
+artifacts:
+  output_path: ../outputs/deepseek_v3_pp8_n8_boundaries.yaml
+  coefficient_snapshot_path: ../outputs/deepseek_v3_pp8_n8_coefficients.yaml
+  include_solver_certificate: true
 ```
 
-`algorithm: auto` 默认用 `grid_threshold`；`minimax_dp` 是小规模精确核对用。绝大多数情况保持默认即可。
+`algorithm: auto` uses `grid_threshold` by default; `minimax_dp` is for exact cross-checking on small problems. In most cases, keep the defaults.
 
-## 代价模型与目标
+## Cost Model and Objective
 
-每个流水 stage 由 `StageCost(fixed, linear, pair, routing, forward_fixed, forward_linear, forward_pair, forward_routing, length_square, forward_length_square)` 表示。`fixed/linear/pair/routing/length_square` 是前向+反向总量，`forward_*` 是其中的前向部分，反向是两者之差。区间 `[x,y]` 上代价形式统一为：
+Each pipeline stage is represented by `StageCost(fixed, linear, pair, routing, forward_fixed, forward_linear, forward_pair, forward_routing, length_square, forward_length_square)`. `fixed/linear/pair/routing/length_square` are the forward+backward totals; `forward_*` is the forward portion, and backward is the difference. On interval `[x,y]` the cost takes the uniform form:
 
 ```text
 C_p(x,y) = O_p + Phi_p(y) - Phi_p(x) + Q_p (y-x)^2 + Delta_p * sqrt(y-x)
 Phi_p(z) = (A_p + B_p/2) z + B_p z^2/2
 ```
 
-其中 `linear`→`A`（每 token）、`pair`→`B`（每因果 (q,k) 对）、`routing`→`Δ`（每 `√s`）、`length_square`→`Q`（TP 组内 Indexer 瓶颈 rank 的 `s²` 项，`Q_p = (1-1/TP)/2 × Indexer pair 系数`，仅前向）。用总量系数得 `T_p`、前向系数得 `F_p`、差值得 `B_p`。
+Here `linear`→`A` (per token), `pair`→`B` (per causal (q,k) pair), `routing`→`Δ` (per `√s`), `length_square`→`Q` (the `s²` term of the Indexer bottleneck rank inside a TP group; `Q_p = (1-1/TP)/2 × Indexer pair coefficient`, forward only). Total coefficients give `T_p`, forward coefficients give `F_p`, and the difference gives `B_p`.
 
-问题是：
+The problem is:
 
 ```text
 minimize  max_g ( max_{i, p∈g} F_p(b_i, b_{i+1}) + max_{i, p∈g} B_p(b_i, b_{i+1}) )
 ```
 
-`g` 是物理设备（同一 `pp_rank`）。1F1B 稳态一个时间片在同一设备上跑某个 chunk 的前向和另一个 chunk 的反向，所以设备 `g` 的时间片上界是 `F_g* + B_g*`（该设备自己的 F 峰 + B 峰）；不同设备的峰不落在同一时间片，故先在设备内取 max 再对设备取 max。
+`g` is a physical device (same `pp_rank`). In steady-state 1F1B, one time slot runs the forward of one chunk and the backward of another chunk on the same device, so the device `g`'s slot upper bound is `F_g* + B_g*` (its own F peak + B peak); peaks of different devices do not land in the same slot, hence take max within each device and then max across devices.
 
-系数推导、forward/backward 拆分、`Q_p` 的来源与各 attention/MoE 项的公式见设计文档 `chunkpipe_dsa_moe_workload_model.md`（§5、§7、§8）。
+Coefficient derivation, forward/backward split, the source of `Q_p`, and formulas for the attention/MoE terms are in the design document `panpipe_dsa_moe_workload_model.md` (§5, §7, §8).
 
-## 目录职责
+## Directory Responsibilities
 
-- `chunkpipe_solver/config.py` — 加载 `chunkpipe-boundary-input/v1`，检查必需顶层字段。
-- `chunkpipe_solver/adapters/` — 框架配置 → 规范字段。现有 LoongForge 与 inline 适配器，可注册新框架；`layer_types.py` 从模型配置推导逐层注意力类型。
-- `chunkpipe_solver/providers/attention.py` — 按投影/核心/Indexer 三维度组合公式。
-- `chunkpipe_solver/coefficients.py` — attention provider + FFN + MoE（含 latent MoE）+ mHC + 路由项 → 每种层类型一套系数。
-- `chunkpipe_solver/builder.py` — PP/VPP 分层、IndexShare 归属、模块放置、chunk 约束 → `WorkloadProblem`。
-- `chunkpipe_solver/layout.py` — 解析 Megatron layout 字符串为虚拟阶段。
-- `chunkpipe_solver/domain.py` — 框架无关的 stage、约束、问题与结果对象。
-- `chunkpipe_solver/solvers/` — 闭式、连续阈值、整数格点阈值与 DP 求解器。
-- `chunkpipe_solver/registry.py` — 求解器注册与 `auto` 选择。
-- `chunkpipe_solver/verification.py` — 不信求解器缓存，逐边逐 stage 复算目标与约束。
-- `chunkpipe_solver/serialization.py` — 输出边界 YAML 与系数快照。
-- `tests/` — 系数、算法等价性、异常约束与输出契约测试。
+- `panpipe_solver/config.py` — loads `panpipe-boundary-input/v1`, checks required top-level fields.
+- `panpipe_solver/adapters/` — framework config → canonical fields. LoongForge and inline adapters exist; new frameworks can be registered; `layer_types.py` derives per-layer attention types from model config.
+- `panpipe_solver/providers/attention.py` — combines formulas along the projection/core/Indexer dimensions.
+- `panpipe_solver/coefficients.py` — attention provider + FFN + MoE (incl. latent MoE) + mHC + routing terms → one coefficient set per layer type.
+- `panpipe_solver/builder.py` — PP/VPP stage layering, IndexShare ownership, module placement, chunk constraints → `WorkloadProblem`.
+- `panpipe_solver/layout.py` — parses Megatron layout strings into virtual stages.
+- `panpipe_solver/domain.py` — framework-agnostic stage, constraint, problem, and result objects.
+- `panpipe_solver/solvers/` — closed-form, continuous-threshold, integer-grid-threshold, and DP solvers.
+- `panpipe_solver/registry.py` — solver registration and `auto` selection.
+- `panpipe_solver/verification.py` — does not trust solver caches; recomputes the objective and constraints per edge and per stage.
+- `panpipe_solver/serialization.py` — writes boundary YAML and coefficient snapshots.
+- `tests/` — coefficient, algorithm-equivalence, invalid-constraint, and output-contract tests.
 
-## 输出与证书
+## Output and Certificate
 
-边界输出包含：
+The boundary output contains:
 
-- `boundaries` 与 `chunk_lengths`；
-- 目标块（`chunkpipe-boundary-output/v2`）：`value`、瓶颈设备组 `bottleneck_group` 及 `forward_max`/`backward_max`（`value = forward_max + backward_max`）、每组的 `slot = F+B` 与是否参与搜索；
-- 求解器名称及配置域内精确性声明（`exact_on_configured_domain`）；
-- `grid_threshold` 的算法附加信息：下界、gap、分支节点数、各组单独最优下界；
-- `pipeline` 块：PP/VPP/layout 与每个（虚拟）阶段的 `pp_rank`/`vpp_rank`/`decoder_range`/模块归属；
-- 每个 chunk 的 `forward`/`backward` 两块，各含逐 stage 代价、瓶颈值、`tight`、是否重算；VPP 开启时另给按设备聚合的 `device_costs`；
-- 总长度、对齐、长度限制与目标残差复算。
+- `boundaries` and `chunk_lengths`;
+- the objective block (`panpipe-boundary-output/v2`): `value`, bottleneck device group `bottleneck_group`, `forward_max`/`backward_max` (`value = forward_max + backward_max`), each group's `slot = F+B` and whether it participates in the search;
+- solver name and exactness declaration on the configured domain (`exact_on_configured_domain`);
+- `grid_threshold` algorithm extras: lower bound, gap, branch-node count, per-group individual optimal lower bounds;
+- `pipeline` block: PP/VPP/layout and each (virtual) stage's `pp_rank`/`vpp_rank`/`decoder_range`/module placement;
+- per-chunk `forward`/`backward` blocks with per-stage costs, bottleneck values, `tight`, and whether recomputed; with VPP enabled, device-aggregated `device_costs`;
+- total length, alignment, length limits, and objective-residual recomputation.
 
-`exact_on_configured_domain` 仅对当前配置的逐设备 `max F + max B` 问题及求解器声明的域成立，不代表真实训练 makespan 全局最优。系数快照用于审计最终进入求解器的数值。
+`exact_on_configured_domain` holds only for the per-device `max F + max B` problem of the current configuration and the solver's declared domain; it is not a global optimum of real training makespan. The coefficient snapshot is for auditing the numbers that actually entered the solver.
 
-## 求解器
+## Solvers
 
-| 名称 | 适用范围 | 性质与主要复杂度 |
+| Name | Scope | Properties and main complexity |
 |---|---|---|
-| `grid_threshold` | 规则 C2 对齐格点，任意 F/B 拆分，支持重算 | 先对每个设备组单独求精确最优，再对各组前向占比 `r_g` 的盒子做分支定界；每个盒子用可达判定二分求最小规模；精确证书 |
-| `minimax_dp` | 小规模规则格点或独立精确核验 | 每状态保留逐组 `(max F_g, max B_g)` Pareto 标签，受转移预算保护 |
-| `auto` | 默认入口 | 始终用 `grid_threshold` |
+| `grid_threshold` | Regular C2-aligned grids, arbitrary F/B split, supports recomputation | First solves each device group's exact optimum independently, then branch-and-bounds over boxes of per-group forward shares `r_g`; each box uses a reachability check with binary search for the minimal scale; exact certificate |
+| `minimax_dp` | Small regular grids or independent exact verification | Keeps per-group `(max F_g, max B_g)` Pareto labels per state, guarded by a transition budget |
+| `auto` | Default entry | Always uses `grid_threshold` |
 
-`grid_threshold` 的精确性来自三点：给定逐组上限时可达性对 `C` 单调（两类代价随终点递增、随起点递减）；最优值满足 `C* = min_r H(r, 1-r)`（`r_g` 是各组实际前向占比）；盒子下界取角点、按瓶颈组分、各组单独最优三者最大。被系数逐项支配的设备组不参与搜索。
+The exactness of `grid_threshold` comes from three points: reachability is monotone in `C` for fixed per-group bounds (both costs increase with the end and decrease with the start); the optimum satisfies `C* = min_r H(r, 1-r)` (`r_g` is the actual forward share of each group); the box lower bound is the max of the corner, the bottleneck-group, and each group's individual optimum. Device groups dominated coefficient-by-coefficient do not participate in the search.
 
-新增算法时继承 `solvers/base.py` 的 `BoundarySolver`，实现 `solve(problem, options)`，再 `register_solver(name, factory)` 注册；模型构造与输出层无需改，新算法仍走统一独立验证。
+To add an algorithm, subclass `BoundarySolver` in `solvers/base.py`, implement `solve(problem, options)`, and register with `register_solver(name, factory)`; model construction and the output layer need no changes, and the new algorithm still goes through the unified independent verification.
 
-## 扩展新结构
+## Extending to New Structures
 
-先区分两个正交问题：**配置解析**（怎么读懂配置）与**代价建模**（读懂后怎么放进区间代价函数），两者不要用模型家族名绑在一起。
+First distinguish two orthogonal concerns: **config parsing** (how the config is read) and **cost modeling** (how the parsed config maps into the interval cost function). Do not tie them to model family names.
 
-### 1. 解析模型配置
+### 1. Parsing Model Configuration
 
-模型适配器只负责读外部配置、应用静态覆盖，输出 provider 用的规范字段（`hidden_size`、`q_lora_rank` 等），不做求解。
+The model adapter only reads external config, applies static overrides, and outputs canonical fields for providers (`hidden_size`, `q_lora_rank`, etc.); it does no solving.
 
-- 新模型仍用现有字段：只需在 `architecture.attention` 声明投影/核心/Indexer，通常无需新代码。
-- 新配置格式/框架：实现适配器的 `load_model`、`validate_partition`、`indexer_owner`，再 `register_model_adapter("my_framework", MyFrameworkAdapter)`。混合模型可再实现可选的 `layer_types(model)` / `mtp_layer_type(model)`；不实现时在输入里写 `architecture.layer_pattern`。
-- 没有适配器或只想复现实验：用 `predeclared` 直接给每 stage 系数。
+- A new model using existing fields: declare projection/core/Indexer in `architecture.attention`; usually no new code is needed.
+- A new config format/framework: implement the adapter's `load_model`, `validate_partition`, `indexer_owner`, then `register_model_adapter("my_framework", MyFrameworkAdapter)`. Mixed models can additionally implement the optional `layer_types(model)` / `mtp_layer_type(model)`; if not implemented, write `architecture.layer_pattern` in the input.
+- No adapter, or just reproducing experiments: use `predeclared` to give per-stage coefficients directly.
 
-### 2. 解析 attention 结构
+### 2. Parsing Attention Structures
 
-按三个独立能力注册，不按模型家族名：
+Register along three independent capabilities, not by model family name:
 
 ```python
-from chunkpipe_solver.providers import AttentionTerms, register_attention_core
+from panpipe_solver.providers import AttentionTerms, register_attention_core
 
 def my_core(ctx):
     pair = 2.0 * ctx.heads * (ctx.qk_head_dim + ctx.value_dim)
@@ -344,37 +372,37 @@ def my_core(ctx):
 register_attention_core("my_core", my_core)
 ```
 
-各项含义：`projection_linear`/`sparse_linear` 进 `linear`（每 token）；`index_projection`/`index_backward` 进 `linear`（后者仅反向）；`core_pair` 进 `pair`（随历史 prefix 增长）；`owner_pair` 进 `pair`（仅拥有 Indexer 的层，仅前向）；`*_forward` 系列决定 F/B 拆分。新增能力只要能归入这些项，provider、系数组合器与求解器都不用改。
+Term meanings: `projection_linear`/`sparse_linear` go into `linear` (per token); `index_projection`/`index_backward` go into `linear` (the latter backward-only); `core_pair` goes into `pair` (grows with the historical prefix); `owner_pair` goes into `pair` (Indexer-owning layers only, forward-only); the `*_forward` family decides the F/B split. As long as a new capability fits these terms, the provider, coefficient combiner, and solver need no changes.
 
-### 3. 判断是否需要增加代价项
+### 3. Deciding Whether a New Cost Term Is Needed
 
-判断标准不是「结构名字新不新」，而是它对区间 `[x,y]` 的依赖能否由现有 `StageCost` 表达：
+The criterion is not whether the structure name is new, but whether its dependence on interval `[x,y]` can be expressed by the existing `StageCost`:
 
-| 依赖形式 | 归入项 |
+| Dependency form | Term |
 |---|---|
-| 每 token 固定计算 | `linear` |
-| 当前 token 与历史 prefix 交互 | `pair` |
-| top-k / 路由采样的平方根波动 | `routing` |
-| 每 chunk 常数开销 | `fixed`（注意：`AttentionTerms` 尚无 `fixed` 字段，静态 builder 要求 `per_chunk_fixed_cost.mode: zero`，需要时先扩展聚合逻辑） |
+| Fixed computation per token | `linear` |
+| Interaction of the current token with the historical prefix | `pair` |
+| Square-root fluctuation of top-k / routing sampling | `routing` |
+| Constant overhead per chunk | `fixed` (note: `AttentionTerms` has no `fixed` field yet; the static builder requires `per_chunk_fixed_cost.mode: zero` — extend the aggregation logic first if needed) |
 
-出现 `log(s)`、`s^alpha`、依赖多个历史 chunk、跨 chunk/stage 耦合、或固定项随位置变化等，不能硬塞进现有项，应按顺序扩展：`StageCost` 加项 → 更新 `cost`/`max_end` → 更新求解器可达性 → 更新 `verification.py` → 更新序列化与测试。破坏端点单调性时需换 DP 或新状态空间求解器；要做完整 flow-shop makespan 需扩展 `WorkloadProblem` 与求解器目标，而非只加 provider。
+If `log(s)`, `s^alpha`, dependence on multiple historical chunks, cross-chunk/stage coupling, or position-dependent fixed terms appear, do not force them into existing terms. Extend in order: add a field to `StageCost` → update `cost`/`max_end` → update solver reachability → update `verification.py` → update serialization and tests. If endpoint monotonicity is broken, switch to DP or a new state-space solver; a full flow-shop makespan requires extending `WorkloadProblem` and the solver objective, not just adding a provider.
 
-## 验证
+## Validation
 
 ```bash
 PYTHONPATH=. python3 -m unittest discover -s tests -v
-python3 -m compileall -q chunkpipe_solver tests
+python3 -m compileall -q panpipe_solver tests
 ```
 
-覆盖：静态 GLM-5.2 系数、Indexer 前向拆分、格点解恢复闭式切分、非比例 F/B（含重算）下各求解器与穷举一致性、多设备组一致性、跨 stage 旧目标不小于新目标、零通信 1F1B 完成时间上界、支配组剔除、前向不超总量、无效 IndexShare、不可行对齐与非有限数拒绝。
+Coverage: static GLM-5.2 coefficients, Indexer forward split, grid solutions recovering closed-form partitions, consistency between each solver and exhaustive search under non-proportional F/B (incl. recomputation), multi-device-group consistency, the cross-stage property that the old objective is no smaller than the new one, the zero-communication 1F1B completion-time upper bound, dominated-group elimination, forward not exceeding total, invalid IndexShare, infeasible alignment, and rejection of non-finite values.
 
-## 当前边界
+## Current Limitations
 
-- 只支持 `pretrain`；激活重计算仅 `grid_threshold`/`minimax_dp` 支持。
-- 目标是逐设备 `max F + max B` 取最大，只均衡稳态时间片；不处理 PP 层间不均衡，不做完整 makespan。`M·N` 与 `P` 同量级时 warmup/cooldown 占比大，目标更小不保证 makespan 更短。
-- 不含显存约束；TP 按 fused DSA 路径建模，Megatron 原生每个 TP rank 重复算 Indexer 的方式不在模型内。
-- 内置模型适配器目前只有 LoongForge；其他框架可注册适配器或直接用 `predeclared`。
-- PP/VPP decoder 分层由输入给定或均匀生成，本工具不优化层边界。
-- 固定 chunk 数是 v1 契约；不规则边界集合或跨 chunk 历史约束需新状态空间求解器。
-- 解析 FLOPs 与 `equivalent_flops` 都是训练前模型，最终真实性取决于公式与先验是否匹配目标执行语义。
-- 新增注意力原语的近似：SWA 按每 token 满窗口计；HCA/CSA 压缩条目按 `t/m` 连续可见；线性递归核按 chunked delta-rule 的 `2·nv·(3·dk·dv + C·(3·dk + 2·dv))` 计，不含 C³ 三角求解与每 chunk 的 state 传递（后者是常数，不改变最优边界）。
+- Only `pretrain` is supported; activation recomputation is supported by `grid_threshold`/`minimax_dp` only.
+- The objective is per-device `max F + max B` maximized over devices; it only balances steady-state slots. It does not handle PP inter-stage imbalance and does not do full makespan. When `M·N` and `P` are of the same order, warmup/cooldown dominates more, and a smaller objective does not guarantee a shorter makespan.
+- No memory constraints; TP is modeled along the fused DSA path, and Megatron's native per-TP-rank repeated Indexer computation is not in the model.
+- The built-in model adapter is currently only LoongForge; other frameworks can register an adapter or use `predeclared` directly.
+- PP/VPP decoder layering is given by the input or generated uniformly; this tool does not optimize layer boundaries.
+- A fixed chunk count is part of the v1 contract; irregular boundary sets or cross-chunk historical constraints need a new state-space solver.
+- Both analytical FLOPs and `equivalent_flops` are pre-training models; final fidelity depends on whether the formulas and priors match the target execution semantics.
+- Approximations for new attention primitives: SWA counts a full window per token; HCA/CSA compressed entries are continuously visible at `t/m`; the linear recurrent core is counted as the chunked delta-rule `2·nv·(3·dk·dv + C·(3·dk + 2·dv))`, without the C³ triangular solve and per-chunk state transfer (the latter is constant and does not change the optimal boundaries).
